@@ -1,0 +1,183 @@
+export type ViewId = 'overview' | 'terminal' | 'control' | 'analytics' | 'copilot';
+
+export type BiasDirection = 'LONG' | 'NEUTRAL' | 'SHORT' | 'AUTO';
+export type EngineMode = 'SWING' | 'SCALP' | 'AUTO';
+export type Timeframe = '15m' | '1h' | '4h' | '1d';
+
+export interface OpenTrade {
+  trade_id: number;
+  pair: string;
+  is_short: boolean;
+  open_rate: number;
+  current_rate: number;
+  stop_loss_abs: number;
+  stake_amount: number;
+  leverage: number;
+  profit_pct: number;
+  profit_abs: number;
+  enter_tag?: string;
+  open_date?: string;
+  amount?: number;
+}
+
+export interface LivePortfolioResponse {
+  ok: boolean;
+  state: string;
+  runmode: string;
+  equity: number;
+  starting_capital: number;
+  realized_profit: number;
+  unrealized_profit: number;
+  used_layers: number;
+  dd_throttled: boolean;
+  equity_ath: number;
+  open_trades: OpenTrade[];
+  error?: string;
+}
+
+export interface PairBiasConfig {
+  bias: BiasDirection;
+  mode: EngineMode;
+  initial_layers: number;
+  add_layers: number;
+  max_layers: number;
+  manual_sl?: number | null;
+  note?: string;
+}
+
+export interface BiasConfigMap {
+  _global?: {
+    max_total_layers: number;
+  };
+  [pair: string]: PairBiasConfig | { max_total_layers: number } | undefined;
+}
+
+export interface WavePivot {
+  date: string;
+  price: number;
+}
+
+export interface WaveData {
+  ok: boolean;
+  dir?: 'UP' | 'DOWN';
+  pct?: number;
+  last?: number;
+  A?: WavePivot;
+  B?: WavePivot;
+  C?: WavePivot;
+  t1?: number;
+  t2?: number;
+  t3?: number;
+  invalid?: number;
+  invalidated?: boolean;
+  error?: string;
+}
+
+export type WavesMap = Record<string, WaveData>;
+
+export interface CandlePoint {
+  time: number;
+  open: number;
+  high: number;
+  low: number;
+  close: number;
+}
+
+export interface LinePoint {
+  time: number;
+  value: number;
+}
+
+export interface ChartMarker {
+  time: number;
+  position: 'aboveBar' | 'belowBar' | 'inBar';
+  color: string;
+  shape: 'arrowUp' | 'arrowDown' | 'circle' | 'square';
+  text: string;
+}
+
+export interface ChartOpenTrade {
+  trade_id: number;
+  is_short: boolean;
+  open_rate: number;
+  stop_loss: number;
+}
+
+export interface CandlesResponse {
+  ok: boolean;
+  pair: string;
+  timeframe: Timeframe;
+  candles: CandlePoint[];
+  ema20: LinePoint[];
+  ema52: LinePoint[];
+  open_trade: ChartOpenTrade | null;
+  markers: ChartMarker[];
+  error?: string;
+}
+
+export interface HistoryTrade {
+  trade_id: number;
+  pair: string;
+  symbol: string;
+  is_short: boolean;
+  open_rate: number;
+  close_rate: number;
+  stake_amount: number;
+  leverage: number;
+  profit_abs: number;
+  profit_pct: number;
+  open_date: string;
+  close_date: string;
+  enter_tag: string;
+  exit_reason: string;
+}
+
+export interface HistoryStats {
+  starting_capital: number;
+  total_trades: number;
+  wins: number;
+  losses: number;
+  win_rate: number;
+  profit_factor: number;
+  total_realized: number;
+  pair_pnl: Record<string, number>;
+}
+
+export interface HistoryResponse {
+  ok: boolean;
+  stats: HistoryStats;
+  equity_curve: LinePoint[];
+  trades: HistoryTrade[];
+  error?: string;
+}
+
+export interface AiBriefResponse {
+  ok: boolean;
+  model?: string;
+  updated_at?: string;
+  brief?: string;
+  error?: string;
+}
+
+export interface PriceAlertRule {
+  id: string;
+  contract: string;
+  op: '<=' | '>=';
+  price: number;
+  title: string;
+  note?: string;
+  triggered: boolean;
+  triggered_at?: string;
+}
+
+export interface ConnectionSettings {
+  apiBase: string;
+  token: string;
+  demoMode: boolean;
+}
+
+export interface ToastItem {
+  id: number;
+  message: string;
+  tone: 'neutral' | 'success' | 'danger';
+}

@@ -1,0 +1,644 @@
+import { useEffect, useRef, useState } from 'react';
+import {
+  ColorType,
+  createChart,
+  LineStyle,
+  type IChartApi,
+  type IPriceLine,
+  type ISeriesApi,
+  type SeriesMarker,
+  type Time,
+  type UTCTimestamp,
+} from 'lightweight-charts';
+import {
+  AlertTriangle,
+  Loader2,
+  RefreshCw,
+  SlidersHorizontal,
+  TrendingDown,
+  TrendingUp,
+  Waves,
+  XCircle,
+} from 'lucide-react';
+import type {
+  BiasConfigMap,
+  BiasDirection,
+  CandlesResponse,
+  ConnectionSettings,
+  EngineMode,
+  LivePortfolioResponse,
+  OpenTrade,
+  PairBiasConfig,
+  Timeframe,
+  WavesMap,
+} from '@/types';
+import { fetchCandles } from '@/services/api';
+import {
+  cn,
+  formatEntryTag,
+  formatPct,
+  formatPrice,
+  formatUsdt,
+  pairName,
+  pairSymbol,
+  SUPPORTED_PAIRS,
+} from '@/utils/format';
+import { SegmentedControl, type SegmentedOption } from '@/components/SegmentedControl';
+import { RiskBar } from '@/components/RiskBar';
+
+const TIMEFRAME_OPTIONS: SegmentedOption<Timeframe>[] = [
+  { value: '15m', label: '15m' },
+  { value: '1h', label: '1H' },
+  { value: '4h', label: '4H' },
+  { value: '1d', label: '1D' },
+];
+
+const BIAS_OPTIONS: SegmentedOption<BiasDirection>[] = [
+  { value: 'LONG', label: '做多', activeBg: 'bg-[#30D158]/20', activeText: 'text-[#30D158]' },
+  { value: 'NEUTRAL', label: '观望', activeBg: 'bg-[#2C2C2E]', activeText: 'text-white' },
+  { value: 'SHORT', label: '做空', activeBg: 'bg-[#FF453A]/20', activeText: 'text-[#FF453A]' },
+  { value: 'AUTO', label: '自动', activeBg: 'bg-[#0A84FF]/20', activeText: 'text-[#0A84FF]' },
+];
+
+const MODE_OPTIONS: SegmentedOption<EngineMode>[] = [
+  { value: 'SWING', label: 'SWING', activeBg: 'bg-[#2C2C2E]', activeText: 'text-white' },
+  { value: 'SCALP', label: 'SCALP', activeBg: 'bg-[#5E5CE6]/25', activeText: 'text-[#B3B1FF]' },
+  { value: 'AUTO', label: 'AUTO', activeBg: 'bg-[#0A84FF]/20', activeText: 'text-[#0A84FF]' },
+];
+
+interface TerminalViewProps {
+  settings: ConnectionSettings;
+  selectedPair: string;
+  onSelectPair: (pair: string) => void;
+  portfolio: LivePortfolioResponse | null;
+  bias: BiasConfigMap;
+  waves: WavesMap;
+  onSavePairBias: (pair: string, next: PairBiasConfig) => Promise<void>;
+  onRequestForceExit: (trade: OpenTrade) => void;
+}
+
+export function TerminalView({
+  settings,
+  selectedPair,
+  onSelectPair,
+  portfolio,
+  bias,
+  waves,
+  onSavePairBias,
+  onRequestForceExit,
+}: TerminalViewProps) {
+  const [timeframe, setTimeframe] = useState<Timeframe>('15m');
+  const [chartData, setChartData] = useState<CandlesResponse | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [savingBias, setSavingBias] = useState(false);
+
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const chartRef = useRef<IChartApi | null>(null);
+  const candleSeriesRef = useRef<ISeriesApi<'Candlestick'> | null>(null);
+  const ema20SeriesRef = useRef<ISeriesApi<'Line'> | null>(null);
+  const ema52SeriesRef = useRef<ISeriesApi<'Line'> | null>(null);
+  const priceLinesRef = useRef<IPriceLine[]>([]);
+
+  const loadCandles = async () => {
+    setLoading(true);
+    try {
+      const data = await fetchCandles(settings, selectedPair, timeframe, 200);
+      setChartData(data);
+    } catch {
+      // keep previous chart data
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    void loadCandles();
+    const timer = window.setInterval(() => {
+      void loadCandles();
+    }, 20000);
+    return () => window.clearInterval(timer);
+  }, [selectedPair, timeframe, settings.apiBase, settings.token, settings.demoMode]);
+
+  // Initialize Lightweight Chart
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el) return;
+
+    const chart = createChart(el, {
+      width: el.clientWidth,
+      height: el.clientHeight || 560,
+      layout: {
+        background: { type: ColorType.Solid, color: '#09090B' },
+        textColor: 'rgba(235, 235, 245, 0.56)',
+        fontFamily: '"SF Mono", "JetBrains Mono", ui-monospace, monospace',
+        fontSize: 11,
+        attributionLogo: false,
+      },
+      grid: {
+        vertLines: { color: 'rgba(255, 255, 255, 0.04)' },
+        horzLines: { color: 'rgba(255, 255, 255, 0.04)' },
+      },
+      crosshair: {
+        vertLine: { color: 'rgba(255, 255, 255, 0.22)', labelBackgroundColor: '#2C2C2E' },
+        horzLine: { color: 'rgba(255, 255, 255, 0.22)', labelBackgroundColor: '#2C2C2E' },
+      },
+      rightPriceScale: {
+        borderColor: 'rgba(255, 255, 255, 0.08)',
+        scaleMargins: { top: 0.1, bottom: 0.12 },
+      },
+      timeScale: {
+        borderColor: 'rgba(255, 255, 255, 0.08)',
+        timeVisible: true,
+        secondsVisible: false,
+      },
+    });
+
+    const candles = chart.addCandlestickSeries({
+      upColor: '#30D158',
+      downColor: '#FF453A',
+      borderVisible: false,
+      wickUpColor: '#30D158',
+      wickDownColor: '#FF453A',
+    });
+
+    const ema20 = chart.addLineSeries({
+      color: '#0A84FF',
+      lineWidth: 2,
+      priceLineVisible: false,
+      lastValueVisible: false,
+    });
+
+    const ema52 = chart.addLineSeries({
+      color: '#5E5CE6',
+      lineWidth: 2,
+      priceLineVisible: false,
+      lastValueVisible: false,
+    });
+
+    chartRef.current = chart;
+    candleSeriesRef.current = candles;
+    ema20SeriesRef.current = ema20;
+    ema52SeriesRef.current = ema52;
+
+    const ro = new ResizeObserver(() => {
+      if (el && chartRef.current) {
+        chartRef.current.applyOptions({
+          width: el.clientWidth,
+          height: el.clientHeight || 560,
+        });
+      }
+    });
+    ro.observe(el);
+
+    return () => {
+      ro.disconnect();
+      chart.remove();
+      chartRef.current = null;
+      candleSeriesRef.current = null;
+      ema20SeriesRef.current = null;
+      ema52SeriesRef.current = null;
+      priceLinesRef.current = [];
+    };
+  }, []);
+
+  // Push chart series updates
+  useEffect(() => {
+    const candleSeries = candleSeriesRef.current;
+    const ema20Series = ema20SeriesRef.current;
+    const ema52Series = ema52SeriesRef.current;
+    const chart = chartRef.current;
+    if (!candleSeries || !ema20Series || !ema52Series || !chart || !chartData?.ok) return;
+
+    candleSeries.setData(
+      chartData.candles.map((c) => ({
+        time: c.time as UTCTimestamp,
+        open: c.open,
+        high: c.high,
+        low: c.low,
+        close: c.close,
+      })),
+    );
+    ema20Series.setData(
+      chartData.ema20.map((p) => ({ time: p.time as UTCTimestamp, value: p.value })),
+    );
+    ema52Series.setData(
+      chartData.ema52.map((p) => ({ time: p.time as UTCTimestamp, value: p.value })),
+    );
+
+    const markers: SeriesMarker<Time>[] = (chartData.markers ?? []).map((m) => ({
+      time: m.time as UTCTimestamp,
+      position: m.position,
+      color: m.color,
+      shape: m.shape,
+      text: m.text,
+    }));
+    candleSeries.setMarkers(markers);
+
+    // Clear old price lines
+    for (const pl of priceLinesRef.current) {
+      candleSeries.removePriceLine(pl);
+    }
+    priceLinesRef.current = [];
+
+    if (chartData.open_trade) {
+      const tr = chartData.open_trade;
+      priceLinesRef.current.push(
+        candleSeries.createPriceLine({
+          price: tr.open_rate,
+          color: '#30D158',
+          lineWidth: 1,
+          lineStyle: LineStyle.Dashed,
+          axisLabelVisible: true,
+          title: `入场价 #${tr.trade_id} ${tr.is_short ? '空' : '多'}`,
+        }),
+      );
+      if (tr.stop_loss > 0) {
+        priceLinesRef.current.push(
+          candleSeries.createPriceLine({
+            price: tr.stop_loss,
+            color: '#FF453A',
+            lineWidth: 1,
+            lineStyle: LineStyle.Dashed,
+            axisLabelVisible: true,
+            title: '交易所硬止损 SL',
+          }),
+        );
+      }
+      const be = tr.is_short ? tr.open_rate * 0.965 : tr.open_rate * 1.035;
+      priceLinesRef.current.push(
+        candleSeries.createPriceLine({
+          price: be,
+          color: '#0A84FF',
+          lineWidth: 1,
+          lineStyle: LineStyle.Dotted,
+          axisLabelVisible: true,
+          title: '保本线 BE',
+        }),
+      );
+    }
+
+    chart.timeScale().fitContent();
+  }, [chartData]);
+
+  const activeTrade =
+    portfolio?.open_trades.find((t) => t.pair === selectedPair) ?? null;
+
+  const rawCfg = bias[selectedPair];
+  const pairCfg: PairBiasConfig =
+    rawCfg && 'bias' in rawCfg
+      ? rawCfg
+      : {
+          bias: 'AUTO',
+          mode: 'SWING',
+          initial_layers: 1.0,
+          add_layers: 0.5,
+          max_layers: 2.0,
+        };
+
+  const wave = waves[selectedPair];
+  const lastCandle = chartData?.candles[chartData.candles.length - 1];
+
+  const handleQuickBias = async (patch: Partial<PairBiasConfig>) => {
+    setSavingBias(true);
+    try {
+      await onSavePairBias(selectedPair, { ...pairCfg, ...patch });
+    } finally {
+      setSavingBias(false);
+    }
+  };
+
+  return (
+    <div className="flex flex-col xl:flex-row gap-4 min-h-[calc(100vh-108px)]">
+      {/* Main Full-Height Chart Workspace */}
+      <section className="flex-1 min-w-0 rounded-2xl bg-[#1C1C1E] border border-white/[0.08] flex flex-col overflow-hidden">
+        {/* Chart Toolbar */}
+        <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 border-b border-white/[0.06]">
+          {/* Pair Selector */}
+          <div className="flex items-center gap-1 flex-wrap">
+            {SUPPORTED_PAIRS.map((pair) => {
+              const sym = pairSymbol(pair);
+              const active = pair === selectedPair;
+              const hasPos = portfolio?.open_trades.some((t) => t.pair === pair);
+              return (
+                <button
+                  key={pair}
+                  type="button"
+                  onClick={() => onSelectPair(pair)}
+                  className={cn(
+                    'relative inline-flex items-center gap-1.5 h-8 rounded-[9px] px-2.5 font-mono text-[12px] font-medium transition-colors border',
+                    active
+                      ? 'bg-[#2C2C2E] border-white/[0.14] text-white'
+                      : 'bg-[#141416] border-white/[0.06] text-[rgba(235,235,245,0.58)] hover:text-white',
+                  )}
+                >
+                  <span>{sym}</span>
+                  {hasPos && <span className="h-1.5 w-1.5 rounded-full bg-[#30D158]" />}
+                </button>
+              );
+            })}
+          </div>
+
+          {/* Timeframe & Refresh */}
+          <div className="flex items-center gap-2">
+            <SegmentedControl
+              options={TIMEFRAME_OPTIONS}
+              value={timeframe}
+              onChange={setTimeframe}
+              layoutId="terminal-tf"
+              size="sm"
+            />
+            <button
+              type="button"
+              onClick={() => void loadCandles()}
+              disabled={loading}
+              aria-label="刷新 K 线"
+              className="flex h-8 w-8 items-center justify-center rounded-[9px] bg-[#141416] border border-white/[0.08] text-[rgba(235,235,245,0.68)] hover:text-white"
+            >
+              {loading ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin text-[#0A84FF]" strokeWidth={1.6} />
+              ) : (
+                <RefreshCw className="h-3.5 w-3.5" strokeWidth={1.6} />
+              )}
+            </button>
+          </div>
+        </div>
+
+        {/* Sub-bar: Pair Title + Live Price + Overlay Legend */}
+        <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2 bg-[#141416] border-b border-white/[0.06] text-[11.5px]">
+          <div className="flex items-center gap-2.5 font-mono tabular-nums">
+            <span className="font-semibold text-white">{selectedPair}</span>
+            <span className="text-[rgba(235,235,245,0.42)]">{timeframe.toUpperCase()}</span>
+            {lastCandle && (
+              <span className="font-semibold text-white">
+                {formatPrice(lastCandle.close)}
+              </span>
+            )}
+          </div>
+          <div className="flex items-center gap-3.5 font-mono text-[11px] text-[rgba(235,235,245,0.62)]">
+            <span className="flex items-center gap-1.5">
+              <span className="h-[2px] w-3 bg-[#0A84FF]" /> Log-EMA20
+            </span>
+            <span className="flex items-center gap-1.5">
+              <span className="h-[2px] w-3 bg-[#5E5CE6]" /> Log-EMA52
+            </span>
+            <span className="hidden sm:flex items-center gap-1.5">
+              <span className="h-[2px] w-3 border-t border-dashed border-[#30D158]" /> Entry
+            </span>
+            <span className="hidden sm:flex items-center gap-1.5">
+              <span className="h-[2px] w-3 border-t border-dashed border-[#FF453A]" /> SL
+            </span>
+          </div>
+        </div>
+
+        {/* Lightweight Charts Canvas */}
+        <div className="relative flex-1 min-h-[460px] lg:min-h-[580px] bg-[#09090B]">
+          <div ref={containerRef} className="absolute inset-0 w-full h-full" />
+        </div>
+      </section>
+
+      {/* Right Inspector Drawer (320px on Desktop) */}
+      <aside className="w-full xl:w-[320px] shrink-0 space-y-4">
+        {/* 1. Active Pair Live Position */}
+        <div className="rounded-2xl bg-[#1C1C1E] border border-white/[0.08] p-4 space-y-3">
+          <div className="flex items-center justify-between">
+            <div className="text-[13px] font-semibold text-white">
+              {pairSymbol(selectedPair)} 实盘持仓
+            </div>
+            <span className="text-[11px] text-[rgba(235,235,245,0.44)]">
+              {pairName(selectedPair)}
+            </span>
+          </div>
+
+          {activeTrade ? (
+            <div className="space-y-3">
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-1.5">
+                  <span
+                    className={cn(
+                      'rounded-md px-2 py-0.5 text-[11px] font-semibold',
+                      activeTrade.is_short
+                        ? 'bg-[#FF453A]/15 text-[#FF453A]'
+                        : 'bg-[#30D158]/15 text-[#30D158]',
+                    )}
+                  >
+                    {activeTrade.is_short ? '做空' : '做多'} {activeTrade.leverage}x
+                  </span>
+                  <span className="rounded bg-[#141416] px-1.5 py-0.5 text-[10.5px] text-[rgba(235,235,245,0.72)]">
+                    {formatEntryTag(activeTrade.enter_tag)}
+                  </span>
+                </div>
+                <span
+                  className={cn(
+                    'font-mono text-[14px] font-semibold tabular-nums',
+                    activeTrade.profit_abs >= 0 ? 'text-[#30D158]' : 'text-[#FF453A]',
+                  )}
+                >
+                  {formatUsdt(activeTrade.profit_abs, true)} U
+                </span>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2 rounded-xl bg-[#141416] border border-white/[0.06] p-2.5 font-mono text-[11.5px] tabular-nums">
+                <div>
+                  <div className="font-sans text-[10.5px] text-[rgba(235,235,245,0.44)]">
+                    开仓价
+                  </div>
+                  <div className="text-white mt-0.5">{formatPrice(activeTrade.open_rate)}</div>
+                </div>
+                <div>
+                  <div className="font-sans text-[10.5px] text-[rgba(235,235,245,0.44)]">
+                    收益率
+                  </div>
+                  <div
+                    className={cn(
+                      'mt-0.5 font-semibold',
+                      activeTrade.profit_pct >= 0 ? 'text-[#30D158]' : 'text-[#FF453A]',
+                    )}
+                  >
+                    {formatPct(activeTrade.profit_pct)}
+                  </div>
+                </div>
+                <div>
+                  <div className="font-sans text-[10.5px] text-[rgba(235,235,245,0.44)]">
+                    名义规模
+                  </div>
+                  <div className="text-white mt-0.5">
+                    {(activeTrade.stake_amount * activeTrade.leverage).toFixed(1)} U
+                  </div>
+                </div>
+                <div>
+                  <div className="font-sans text-[10.5px] text-[rgba(235,235,245,0.44)]">
+                    交易所硬止损
+                  </div>
+                  <div className="text-[#FF453A] mt-0.5">
+                    {formatPrice(activeTrade.stop_loss_abs)}
+                  </div>
+                </div>
+              </div>
+
+              <RiskBar
+                isShort={activeTrade.is_short}
+                openRate={activeTrade.open_rate}
+                currentRate={activeTrade.current_rate}
+                stopLoss={activeTrade.stop_loss_abs}
+              />
+
+              <button
+                type="button"
+                onClick={() => onRequestForceExit(activeTrade)}
+                className="w-full inline-flex items-center justify-center gap-1.5 h-8 rounded-[9px] bg-[#FF453A]/12 border border-[#FF453A]/30 text-[12px] font-medium text-[#FF453A] hover:bg-[#FF453A]/20 transition-colors"
+              >
+                <XCircle className="h-3.5 w-3.5" strokeWidth={1.6} />
+                <span>市价平仓 #{activeTrade.trade_id}</span>
+              </button>
+            </div>
+          ) : (
+            <div className="rounded-xl bg-[#141416] border border-white/[0.06] py-5 px-3 text-center text-[12px] text-[rgba(235,235,245,0.48)]">
+              {pairSymbol(selectedPair)} 当前空仓待机
+            </div>
+          )}
+        </div>
+
+        {/* 2. Quick Bias & Engine Override */}
+        <div className="rounded-2xl bg-[#1C1C1E] border border-white/[0.08] p-4 space-y-3">
+          <div className="flex items-center justify-between">
+            <span className="flex items-center gap-1.5 text-[13px] font-semibold text-white">
+              <SlidersHorizontal className="h-3.5 w-3.5 text-[#0A84FF]" strokeWidth={1.6} />
+              <span>快捷方向与引擎</span>
+            </span>
+            {savingBias && (
+              <Loader2 className="h-3.5 w-3.5 animate-spin text-[#0A84FF]" strokeWidth={1.75} />
+            )}
+          </div>
+
+          <div className="space-y-2.5">
+            <div>
+              <div className="mb-1.5 text-[11px] text-[rgba(235,235,245,0.46)]">交易方向</div>
+              <SegmentedControl
+                options={BIAS_OPTIONS}
+                value={pairCfg.bias}
+                onChange={(val) => void handleQuickBias({ bias: val })}
+                layoutId={`inspector-bias-${selectedPair}`}
+                size="sm"
+                className="w-full"
+                disabled={savingBias}
+              />
+            </div>
+
+            <div>
+              <div className="mb-1.5 text-[11px] text-[rgba(235,235,245,0.46)]">执行内核 (V40a)</div>
+              <SegmentedControl
+                options={MODE_OPTIONS}
+                value={pairCfg.mode}
+                onChange={(val) => void handleQuickBias({ mode: val })}
+                layoutId={`inspector-mode-${selectedPair}`}
+                size="sm"
+                className="w-full"
+                disabled={savingBias}
+              />
+            </div>
+
+            <div className="flex items-center justify-between pt-1 text-[11px] font-mono text-[rgba(235,235,245,0.5)] tabular-nums">
+              <span>首仓 {pairCfg.initial_layers} 层</span>
+              <span>加仓 {pairCfg.add_layers} 层</span>
+              <span>上限 {pairCfg.max_layers} 层</span>
+            </div>
+          </div>
+        </div>
+
+        {/* 3. 1D Log-Scale Wave Structure */}
+        <div className="rounded-2xl bg-[#1C1C1E] border border-white/[0.08] p-4 space-y-3">
+          <div className="flex items-center justify-between">
+            <span className="flex items-center gap-1.5 text-[13px] font-semibold text-white">
+              <Waves className="h-3.5 w-3.5 text-[#0A84FF]" strokeWidth={1.6} />
+              <span>1D 对数波浪结构</span>
+            </span>
+            {wave?.ok && wave.dir && (
+              <span
+                className={cn(
+                  'inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] font-semibold',
+                  wave.dir === 'UP'
+                    ? 'bg-[#30D158]/15 text-[#30D158]'
+                    : 'bg-[#FF453A]/15 text-[#FF453A]',
+                )}
+              >
+                {wave.dir === 'UP' ? (
+                  <TrendingUp className="h-3 w-3" strokeWidth={1.8} />
+                ) : (
+                  <TrendingDown className="h-3 w-3" strokeWidth={1.8} />
+                )}
+                {wave.dir === 'UP' ? '上升浪' : '下跌浪'}
+              </span>
+            )}
+          </div>
+
+          {wave?.ok && wave.A && wave.B && wave.C ? (
+            <div className="space-y-3">
+              {wave.invalidated && (
+                <div className="flex items-center gap-2 rounded-xl bg-[#FF453A]/15 border border-[#FF453A]/35 px-3 py-2 text-[11.5px] font-medium text-[#FF453A]">
+                  <AlertTriangle className="h-3.5 w-3.5 shrink-0" strokeWidth={1.75} />
+                  <span>现价已击穿失效位 C ({formatPrice(wave.invalid)})</span>
+                </div>
+              )}
+
+              {/* A -> B -> C Pivot Strip */}
+              <div className="grid grid-cols-3 gap-1.5 font-mono tabular-nums">
+                {[
+                  { label: 'A 拐点', pt: wave.A },
+                  { label: 'B 拐点', pt: wave.B },
+                  { label: 'C 失效位', pt: wave.C },
+                ].map((item) => (
+                  <div
+                    key={item.label}
+                    className="rounded-lg bg-[#141416] border border-white/[0.06] px-2 py-1.5"
+                  >
+                    <div className="font-sans text-[10px] text-[rgba(235,235,245,0.42)]">
+                      {item.label}
+                    </div>
+                    <div className="text-[11.5px] font-semibold text-white mt-0.5">
+                      {formatPrice(item.pt.price)}
+                    </div>
+                    <div className="text-[10px] text-[rgba(235,235,245,0.34)]">{item.pt.date}</div>
+                  </div>
+                ))}
+              </div>
+
+              {/* Target Ladder T1 / T2 / T3 */}
+              <div className="space-y-1.5 font-mono text-[11.5px] tabular-nums">
+                {[
+                  { label: 'T1 · 1.000x', value: wave.t1, accent: 'text-[#0A84FF]' },
+                  { label: 'T2 · 1.272x', value: wave.t2, accent: 'text-[#5E5CE6]' },
+                  { label: 'T3 · 1.618x', value: wave.t3, accent: 'text-[#30D158]' },
+                ].map((row) => {
+                  const pct =
+                    wave.last && row.value
+                      ? ((row.value - wave.last) / wave.last) * 100
+                      : null;
+                  return (
+                    <div
+                      key={row.label}
+                      className="flex items-center justify-between rounded-lg bg-[#141416] border border-white/[0.06] px-2.5 py-1.5"
+                    >
+                      <span className={cn('font-medium', row.accent)}>{row.label}</span>
+                      <span className="flex items-center gap-2">
+                        <span className="text-white font-semibold">{formatPrice(row.value)}</span>
+                        {pct !== null && (
+                          <span className="text-[10.5px] text-[rgba(235,235,245,0.46)] w-14 text-right">
+                            {formatPct(pct)}
+                          </span>
+                        )}
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          ) : (
+            <div className="rounded-xl bg-[#141416] border border-white/[0.06] py-4 px-3 text-center text-[12px] text-[rgba(235,235,245,0.46)]">
+              {wave?.error ?? '暂未形成标准 1D 三浪结构'}
+            </div>
+          )}
+        </div>
+      </aside>
+    </div>
+  );
+}

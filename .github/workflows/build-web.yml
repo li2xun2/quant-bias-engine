@@ -1,0 +1,49 @@
+name: Build Desktop Web Cockpit (React + Vite)
+
+on:
+  pull_request:
+    paths:
+      - 'web_client/**'
+      - '.github/workflows/build-web.yml'
+  push:
+    branches:
+      - main
+      - 'feat/web-cockpit*'
+    paths:
+      - 'web_client/**'
+      - '.github/workflows/build-web.yml'
+  workflow_dispatch:
+
+jobs:
+  build-web-cockpit:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web_client
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+          cache-dependency-path: web_client/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Audit open-source licenses (Zero GPL/AGPL/SSPL/LGPL)
+        run: npm run audit:licenses
+
+      - name: Type-check & production Vite build
+        run: npm run build
+
+      - name: Upload dist bundle artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: quant-bias-web-cockpit-dist
+          path: web_client/dist
+          retention-days: 14

@@ -1,0 +1,142 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  color-scheme: dark;
+  --canvas: #09090b;
+  --rail: #111113;
+  --elevated: #1c1c1e;
+  --inset: #141416;
+  --control: #2c2c2e;
+  --hairline: rgba(255, 255, 255, 0.08);
+  --hairline-strong: rgba(255, 255, 255, 0.14);
+  --text-primary: #ffffff;
+  --text-secondary: rgba(235, 235, 245, 0.62);
+  --text-tertiary: rgba(235, 235, 245, 0.34);
+  --apple-green: #30d158;
+  --apple-red: #ff453a;
+  --apple-blue: #0a84ff;
+  --apple-indigo: #5e5ce6;
+  --apple-orange: #ff9f0a;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  background-color: var(--canvas);
+  color: var(--text-primary);
+  font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Display', 'SF Pro Text', 'Inter',
+    'PingFang SC', 'Hiragino Sans GB', sans-serif;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Subtle macOS-style scrollbars */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.12);
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(255, 255, 255, 0.22);
+}
+
+/* Translucent macOS material */
+.apple-glass {
+  background: rgba(20, 20, 22, 0.78);
+  backdrop-filter: saturate(180%) blur(24px);
+  -webkit-backdrop-filter: saturate(180%) blur(24px);
+}
+
+/* Markdown styling for DeepSeek Copilot */
+.copilot-markdown {
+  color: rgba(235, 235, 245, 0.86);
+  font-size: 13.5px;
+  line-height: 1.72;
+}
+
+.copilot-markdown h1,
+.copilot-markdown h2,
+.copilot-markdown h3 {
+  color: #ffffff;
+  font-weight: 600;
+  margin-top: 1.15em;
+  margin-bottom: 0.45em;
+  letter-spacing: -0.01em;
+}
+
+.copilot-markdown h1 {
+  font-size: 16px;
+}
+
+.copilot-markdown h2 {
+  font-size: 14.5px;
+}
+
+.copilot-markdown h3 {
+  font-size: 13.5px;
+}
+
+.copilot-markdown p {
+  margin: 0.55em 0;
+}
+
+.copilot-markdown ul,
+.copilot-markdown ol {
+  margin: 0.55em 0;
+  padding-left: 1.35em;
+}
+
+.copilot-markdown li {
+  margin: 0.35em 0;
+}
+
+.copilot-markdown strong {
+  color: #ffffff;
+  font-weight: 600;
+}
+
+.copilot-markdown code {
+  font-family: 'SF Mono', 'JetBrains Mono', ui-monospace, monospace;
+  font-size: 12px;
+  background: #141416;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 5px;
+  padding: 1px 5px;
+  color: #0a84ff;
+}
+
+.copilot-markdown blockquote {
+  margin: 0.75em 0;
+  padding: 8px 12px;
+  border-left: 2px solid #0a84ff;
+  background: #141416;
+  border-radius: 0 8px 8px 0;
+  color: rgba(235, 235, 245, 0.72);
+}
+
+.copilot-markdown hr {
+  border: none;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+  margin: 1em 0;
+}
