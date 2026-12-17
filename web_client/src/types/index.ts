@@ -122,7 +122,14 @@ export interface LiquidityZone {
   low: number;
   high: number;
   touches: number;
+  fractal_hits?: number;
+  wave_hits?: number;
+  last_test?: string;
+  dist_pct?: number;
+  band_width?: number;
+  strength?: string;
   label: string;
+  reason?: string;
 }
 
 export interface CandlesResponse {

@@ -27,6 +27,7 @@ import type {
   CandlesResponse,
   ConnectionSettings,
   EngineMode,
+  LiquidityZone,
   LivePortfolioResponse,
   OpenTrade,
   PairBiasConfig,
@@ -108,6 +109,8 @@ export function TerminalView({
       return true;
     }
   });
+  const [hoveredZone, setHoveredZone] = useState<LiquidityZone | null>(null);
+  const activeZonesRef = useRef<LiquidityZone[]>([]);
 
   const toggleWaveOverlay = () => {
     setShowWaveOverlay((prev) => {
@@ -243,7 +246,24 @@ export function TerminalView({
     });
     ro.observe(el);
 
+    const handleCrosshair = (param: { point?: { x: number; y: number } }) => {
+      const zones = activeZonesRef.current;
+      if (!param.point || zones.length === 0) {
+        setHoveredZone(null);
+        return;
+      }
+      const price = candles.coordinateToPrice(param.point.y);
+      if (price === null || !Number.isFinite(price)) {
+        setHoveredZone(null);
+        return;
+      }
+      const hit = zones.find((z) => price >= z.low && price <= z.high) ?? null;
+      setHoveredZone((prev) => (prev?.label === hit?.label ? prev : hit));
+    };
+    chart.subscribeCrosshairMove(handleCrosshair);
+
     return () => {
+      chart.unsubscribeCrosshairMove(handleCrosshair);
       ro.disconnect();
       chart.remove();
       chartRef.current = null;
@@ -319,6 +339,11 @@ export function TerminalView({
       }
     }
     zoneSeriesRef.current = [];
+
+    activeZonesRef.current = showLiquidityZones && chartData.zones ? chartData.zones : [];
+    if (!showLiquidityZones) {
+      setHoveredZone(null);
+    }
 
     if (showLiquidityZones && chartData.zones && chartData.zones.length > 0 && chartData.candles.length >= 2) {
       const tStart = chartData.candles[0].time as UTCTimestamp;
@@ -615,10 +640,105 @@ export function TerminalView({
           </div>
         </div>
 
-        {/* Lightweight Charts Canvas */}
+        {/* Lightweight Charts Canvas + Zone Hover Rationale Inspector */}
         <div className="relative flex-1 min-h-[460px] lg:min-h-[580px] bg-[#09090B]">
           <div ref={containerRef} className="absolute inset-0 w-full h-full" />
+
+          {showLiquidityZones && hoveredZone && (
+            <div className="pointer-events-none absolute top-3 left-3 z-20 max-w-[360px] rounded-xl bg-[#1C1C1E]/95 backdrop-blur-md border border-white/[0.12] px-3.5 py-3 shadow-2xl space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <span
+                    className={cn(
+                      'h-2 w-2 rounded-full',
+                      hoveredZone.kind === 'resistance' ? 'bg-[#FF453A]' : 'bg-[#30D158]',
+                    )}
+                  />
+                  <span className="text-[12.5px] font-semibold text-white">
+                    {hoveredZone.label}
+                  </span>
+                </div>
+                {hoveredZone.strength && (
+                  <span
+                    className={cn(
+                      'rounded-md px-1.5 py-0.5 text-[10.5px] font-semibold',
+                      hoveredZone.kind === 'resistance'
+                        ? 'bg-[#FF453A]/18 text-[#FF6961]'
+                        : 'bg-[#30D158]/18 text-[#5DE27B]',
+                    )}
+                  >
+                    强度 · {hoveredZone.strength}
+                  </span>
+                )}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 font-mono text-[11px] tabular-nums text-[rgba(235,235,245,0.78)]">
+                <span>
+                  区间 {formatPrice(hoveredZone.low)} ~ {formatPrice(hoveredZone.high)}
+                </span>
+                {typeof hoveredZone.dist_pct === 'number' && (
+                  <span
+                    className={
+                      hoveredZone.dist_pct >= 0 ? 'text-[#FF6961]' : 'text-[#5DE27B]'
+                    }
+                  >
+                    距现价 {hoveredZone.dist_pct >= 0 ? '+' : ''}
+                    {hoveredZone.dist_pct.toFixed(2)}%
+                  </span>
+                )}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-1.5 text-[10.5px] font-mono text-[rgba(235,235,245,0.62)]">
+                <span className="rounded bg-white/[0.06] px-1.5 py-0.5">
+                  5K分形 ×{hoveredZone.fractal_hits ?? hoveredZone.touches}
+                </span>
+                {(hoveredZone.wave_hits ?? 0) > 0 && (
+                  <span className="rounded bg-[#FF9F0A]/15 text-[#FFB340] px-1.5 py-0.5">
+                    波浪主拐点 ×{hoveredZone.wave_hits}
+                  </span>
+                )}
+                {hoveredZone.last_test && (
+                  <span className="rounded bg-white/[0.06] px-1.5 py-0.5">
+                    最近测试 {hoveredZone.last_test}
+                  </span>
+                )}
+                <span className="rounded bg-white/[0.06] px-1.5 py-0.5">
+                  厚度 ±0.35 ATR
+                </span>
+              </div>
+
+              {hoveredZone.reason && (
+                <p className="text-[11.5px] leading-relaxed text-[rgba(235,235,245,0.78)]">
+                  {hoveredZone.reason}
+                </p>
+              )}
+            </div>
+          )}
         </div>
+
+        {/* Interactive Zone Chips Bar (hover to inspect even when scrolled off-screen) */}
+        {showLiquidityZones && chartData?.zones && chartData.zones.length > 0 && (
+          <div className="flex flex-wrap items-center gap-1.5 px-4 py-2 bg-[#141416] border-t border-white/[0.06]">
+            <span className="text-[10.5px] text-[rgba(235,235,245,0.44)] mr-1">
+              悬浮查看依据:
+            </span>
+            {chartData.zones.map((z) => (
+              <span
+                key={z.label}
+                onMouseEnter={() => setHoveredZone(z)}
+                onMouseLeave={() => setHoveredZone(null)}
+                className={cn(
+                  'cursor-default rounded-md px-2 py-0.5 text-[11px] font-mono tabular-nums border transition-colors',
+                  z.kind === 'resistance'
+                    ? 'bg-[#FF453A]/10 border-[#FF453A]/30 text-[#FF6961] hover:bg-[#FF453A]/20'
+                    : 'bg-[#30D158]/10 border-[#30D158]/30 text-[#5DE27B] hover:bg-[#30D158]/20',
+                )}
+              >
+                {z.label} · {formatPrice(z.low)}~{formatPrice(z.high)}
+              </span>
+            ))}
+          </div>
+        )}
       </section>
 
       {/* Right Inspector Drawer (320px on Desktop) */}

@@ -738,65 +738,120 @@ def _compute_liquidity_zones(raw, wave_pivots, pair: str):
     half_band = max(atr14 * 0.35, last_close * (0.002 if pair.startswith(("XAU", "QQQ")) else 0.0035))
     cluster_tol = half_band * 2.4
 
-    # Collect candidate swing highs/lows from local 5-bar fractals + wave_pivots
-    highs = []
+    # Collect candidate swing highs/lows from local 5-bar fractals + wave_pivots with timestamps
+    highs = []  # (price, ts, src)
     lows = []
     for i in range(2, len(raw) - 2):
         h = raw[i]["h"]
         l = raw[i]["l"]
+        t = raw[i]["t"]
         if h >= raw[i - 1]["h"] and h >= raw[i - 2]["h"] and h >= raw[i + 1]["h"] and h >= raw[i + 2]["h"]:
-            highs.append(h)
+            highs.append((h, t, "fractal"))
         if l <= raw[i - 1]["l"] and l <= raw[i - 2]["l"] and l <= raw[i + 1]["l"] and l <= raw[i + 2]["l"]:
-            lows.append(l)
+            lows.append((l, t, "fractal"))
     for wp in (wave_pivots or []):
         if wp["kind"] == "H":
-            highs.extend([wp["value"], wp["value"]])  # double weight for major wave pivots
+            highs.append((wp["value"], wp["time"], "wave"))
         else:
-            lows.extend([wp["value"], wp["value"]])
+            lows.append((wp["value"], wp["time"], "wave"))
 
-    def cluster_levels(levels):
-        clusters = []  # [mean_price, count]
-        for lv in sorted(levels):
+    def cluster_levels(items):
+        # Each cluster: {mean, score, fractal_hits, wave_hits, last_ts}
+        clusters = []
+        for lv, ts, src in sorted(items, key=lambda x: x[0]):
+            w = 2 if src == "wave" else 1
             placed = False
             for c in clusters:
-                if abs(lv - c[0]) <= cluster_tol:
-                    c[0] = (c[0] * c[1] + lv) / (c[1] + 1)
-                    c[1] += 1
+                if abs(lv - c["mean"]) <= cluster_tol:
+                    new_score = c["score"] + w
+                    c["mean"] = (c["mean"] * c["score"] + lv * w) / new_score
+                    c["score"] = new_score
+                    if src == "wave":
+                        c["wave_hits"] += 1
+                    else:
+                        c["fractal_hits"] += 1
+                    if ts > c["last_ts"]:
+                        c["last_ts"] = ts
                     placed = True
                     break
             if not placed:
-                clusters.append([lv, 1])
+                clusters.append({
+                    "mean": lv,
+                    "score": w,
+                    "fractal_hits": 0 if src == "wave" else 1,
+                    "wave_hits": 1 if src == "wave" else 0,
+                    "last_ts": ts,
+                })
         return clusters
 
-    res_clusters = [c for c in cluster_levels(highs) if c[0] > last_close * 1.001]
-    sup_clusters = [c for c in cluster_levels(lows) if c[0] < last_close * 0.999]
+    res_clusters = [c for c in cluster_levels(highs) if last_close * 1.001 < c["mean"] <= last_close * 1.20]
+    sup_clusters = [c for c in cluster_levels(lows) if last_close * 0.80 <= c["mean"] < last_close * 0.999]
+    res_clusters.sort(key=lambda c: (abs(c["mean"] - last_close) / max(c["score"], 1)))
+    sup_clusters.sort(key=lambda c: (abs(c["mean"] - last_close) / max(c["score"], 1)))
 
-    # Pick up to 2 nearest strong zones above and 2 below (within reasonable +/-18% window)
-    res_clusters = [c for c in res_clusters if c[0] <= last_close * 1.20]
-    sup_clusters = [c for c in sup_clusters if c[0] >= last_close * 0.80]
-    res_clusters.sort(key=lambda c: (abs(c[0] - last_close) / max(c[1], 1)))
-    sup_clusters.sort(key=lambda c: (abs(c[0] - last_close) / max(c[1], 1)))
+    def fmt_ts(ts_val):
+        try:
+            return datetime.fromtimestamp(int(ts_val), tz=timezone.utc).strftime("%m-%d %H:%M UTC")
+        except Exception:
+            return "-"
+
+    def strength_label(score):
+        if score >= 7:
+            return "极强"
+        if score >= 4:
+            return "较强"
+        return "常规"
 
     zones = []
-    for idx, (mid, cnt) in enumerate(res_clusters[:2], 1):
+    for idx, c in enumerate(res_clusters[:2], 1):
+        mid = c["mean"]
         lo = round(mid - half_band, 4)
         hi = round(mid + half_band, 4)
+        cnt = c["score"]
+        fh, wh = c["fractal_hits"], c["wave_hits"]
+        dist_pct = round((mid / last_close - 1.0) * 100.0, 2)
         zones.append({
             "kind": "resistance",
             "low": lo,
             "high": hi,
             "touches": cnt,
+            "fractal_hits": fh,
+            "wave_hits": wh,
+            "last_test": fmt_ts(c["last_ts"]),
+            "dist_pct": dist_pct,
+            "band_width": round(half_band * 2, 4),
+            "strength": strength_label(cnt),
             "label": f"阻力/流动性{idx} (×{cnt})",
+            "reason": (
+                f"历史 {fh} 次 5K 局部高点" + (f" + {wh} 次波浪主顶" if wh > 0 else "") +
+                "在此密集受阻聚类，上方堆积大量空头止损单与追多突破单（买方流动性 BSL），"
+                "主力常借此扫损后反转，或放量站稳上方则触发逼空加速。"
+            ),
         })
-    for idx, (mid, cnt) in enumerate(sup_clusters[:2], 1):
+    for idx, c in enumerate(sup_clusters[:2], 1):
+        mid = c["mean"]
         lo = round(mid - half_band, 4)
         hi = round(mid + half_band, 4)
+        cnt = c["score"]
+        fh, wh = c["fractal_hits"], c["wave_hits"]
+        dist_pct = round((mid / last_close - 1.0) * 100.0, 2)
         zones.append({
             "kind": "support",
             "low": lo,
             "high": hi,
             "touches": cnt,
+            "fractal_hits": fh,
+            "wave_hits": wh,
+            "last_test": fmt_ts(c["last_ts"]),
+            "dist_pct": dist_pct,
+            "band_width": round(half_band * 2, 4),
+            "strength": strength_label(cnt),
             "label": f"支撑/流动性{idx} (×{cnt})",
+            "reason": (
+                f"历史 {fh} 次 5K 局部低点" + (f" + {wh} 次波浪主底" if wh > 0 else "") +
+                "在此密集承接聚类，下方堆积大量多头止损单（卖方流动性 SSL），"
+                "缩量回踩此区易获支撑反弹，放量跌破则易触发连环止损瀑布。"
+            ),
         })
     return zones
 
