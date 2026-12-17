@@ -260,6 +260,8 @@ class HumanBiasExecutionStrategy(IStrategy):
             # V33b：轻量级随机森林元标签防御性缩仓（仅作用于主趋势 SWING 单，绝不放大杠杆，弱信号缩至 0.50x）
             if not (entry_tag and entry_tag.startswith("scalp_mr_")):
                 desired_layers *= self._get_ml_meta_scale(pair, side, entry_tag, current_time)
+                # V42b：3 日线宏观战略逆风缩仓（顺 3D Log-EMA20 满仓 1.0x，逆 3D 缩仓 0.60x，不拦单）
+                desired_layers *= self._get_macro_3d_scale(pair, side, current_time)
 
         remaining_layers = max(0.0, self._get_global_max_layers() - self._get_portfolio_used_layers())
         layers = min(desired_layers, remaining_layers)
@@ -426,7 +428,32 @@ class HumanBiasExecutionStrategy(IStrategy):
         # V25a：对数坐标 EMA（满足 1/P 反转对称性）
         log_c = np.log(dataframe["close"].clip(lower=1e-9))
         dataframe["ema20"] = np.exp(ta.EMA(log_c, timeperiod=20))
+        # V42b：3 日线 Log-EMA20（等价 60 日对数均线，用于宏观逆风缩仓 0.60x）
+        tp_3d = min(60, max(20, len(dataframe) - 5))
+        dataframe["ema60"] = np.exp(ta.EMA(log_c, timeperiod=tp_3d))
         return dataframe
+
+    def _get_macro_3d_scale(self, pair: str, side: str, current_time: datetime) -> float:
+        """V42b: 顺 3 日线 Log-EMA20 满仓 1.0x，逆 3 日线自动缩仓 0.60x（严格无未来函数）。"""
+        if not self.dp:
+            return 1.0
+        df, _ = self.dp.get_analyzed_dataframe(pair, self.timeframe)
+        if df is None or len(df) == 0 or "ema60_1d" not in df.columns or "close_1d" not in df.columns:
+            return 1.0
+        ts = pd.Timestamp(current_time)
+        if df["date"].dt.tz is not None and ts.tzinfo is None:
+            ts = ts.tz_localize(df["date"].dt.tz)
+        sub = df[df["date"] <= ts]
+        if len(sub) == 0:
+            return 1.0
+        last = sub.iloc[-1]
+        c_1d = last.get("close_1d")
+        e60_1d = last.get("ema60_1d")
+        if pd.isna(c_1d) or pd.isna(e60_1d) or float(e60_1d) <= 0:
+            return 1.0
+        is_3d_bull = float(c_1d) > float(e60_1d)
+        aligned = (not is_3d_bull) if side == "short" else is_3d_bull
+        return 1.0 if aligned else 0.60
 
     @informative("4h")
     def populate_indicators_4h(self, dataframe: DataFrame, metadata: dict) -> DataFrame:
