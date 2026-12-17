@@ -724,6 +724,83 @@ def _compute_wave_overlay(raw, pair: str, tf: str):
     return clean, wave_targets
 
 
+def _compute_liquidity_zones(raw, wave_pivots, pair: str):
+    """Identify top 2 overhead Resistance/Supply liquidity zones and top 2 Support/Demand zones."""
+    if len(raw) < 20:
+        return []
+    last_close = raw[-1]["c"]
+    # ATR(14) for natural zone thickness
+    trs = []
+    for i in range(1, len(raw)):
+        h, l, pc = raw[i]["h"], raw[i]["l"], raw[i - 1]["c"]
+        trs.append(max(h - l, abs(h - pc), abs(l - pc)))
+    atr14 = sum(trs[-14:]) / max(len(trs[-14:]), 1)
+    half_band = max(atr14 * 0.35, last_close * (0.002 if pair.startswith(("XAU", "QQQ")) else 0.0035))
+    cluster_tol = half_band * 2.4
+
+    # Collect candidate swing highs/lows from local 5-bar fractals + wave_pivots
+    highs = []
+    lows = []
+    for i in range(2, len(raw) - 2):
+        h = raw[i]["h"]
+        l = raw[i]["l"]
+        if h >= raw[i - 1]["h"] and h >= raw[i - 2]["h"] and h >= raw[i + 1]["h"] and h >= raw[i + 2]["h"]:
+            highs.append(h)
+        if l <= raw[i - 1]["l"] and l <= raw[i - 2]["l"] and l <= raw[i + 1]["l"] and l <= raw[i + 2]["l"]:
+            lows.append(l)
+    for wp in (wave_pivots or []):
+        if wp["kind"] == "H":
+            highs.extend([wp["value"], wp["value"]])  # double weight for major wave pivots
+        else:
+            lows.extend([wp["value"], wp["value"]])
+
+    def cluster_levels(levels):
+        clusters = []  # [mean_price, count]
+        for lv in sorted(levels):
+            placed = False
+            for c in clusters:
+                if abs(lv - c[0]) <= cluster_tol:
+                    c[0] = (c[0] * c[1] + lv) / (c[1] + 1)
+                    c[1] += 1
+                    placed = True
+                    break
+            if not placed:
+                clusters.append([lv, 1])
+        return clusters
+
+    res_clusters = [c for c in cluster_levels(highs) if c[0] > last_close * 1.001]
+    sup_clusters = [c for c in cluster_levels(lows) if c[0] < last_close * 0.999]
+
+    # Pick up to 2 nearest strong zones above and 2 below (within reasonable +/-18% window)
+    res_clusters = [c for c in res_clusters if c[0] <= last_close * 1.20]
+    sup_clusters = [c for c in sup_clusters if c[0] >= last_close * 0.80]
+    res_clusters.sort(key=lambda c: (abs(c[0] - last_close) / max(c[1], 1)))
+    sup_clusters.sort(key=lambda c: (abs(c[0] - last_close) / max(c[1], 1)))
+
+    zones = []
+    for idx, (mid, cnt) in enumerate(res_clusters[:2], 1):
+        lo = round(mid - half_band, 4)
+        hi = round(mid + half_band, 4)
+        zones.append({
+            "kind": "resistance",
+            "low": lo,
+            "high": hi,
+            "touches": cnt,
+            "label": f"阻力/流动性{idx} (×{cnt})",
+        })
+    for idx, (mid, cnt) in enumerate(sup_clusters[:2], 1):
+        lo = round(mid - half_band, 4)
+        hi = round(mid + half_band, 4)
+        zones.append({
+            "kind": "support",
+            "low": lo,
+            "high": hi,
+            "touches": cnt,
+            "label": f"支撑/流动性{idx} (×{cnt})",
+        })
+    return zones
+
+
 def get_pair_chart_data(pair: str, timeframe: str = "15m", limit: int = 320):
     tf = timeframe if timeframe in ("15m", "1h", "4h", "1d", "3d", "1w") else "15m"
     limit = max(60, min(500, int(limit)))
@@ -749,6 +826,7 @@ def get_pair_chart_data(pair: str, timeframe: str = "15m", limit: int = 320):
     ema20 = [{"time": raw[i]["t"], "value": round(e20[i], 4)} for i in range(len(raw))]
     ema52 = [{"time": raw[i]["t"], "value": round(e52[i], 4)} for i in range(len(raw))]
     wave_pivots, wave_targets = _compute_wave_overlay(raw, pair, tf)
+    zones = _compute_liquidity_zones(raw, wave_pivots, pair)
 
     # Read open & recent closed trades for this pair from live SQLite (read-only)
     open_trade = None
@@ -812,6 +890,7 @@ def get_pair_chart_data(pair: str, timeframe: str = "15m", limit: int = 320):
         "ema52": ema52,
         "wave_pivots": wave_pivots,
         "wave_targets": wave_targets,
+        "zones": zones,
         "open_trade": open_trade,
         "markers": markers,
     }

@@ -117,6 +117,14 @@ export interface WaveOverlayTargets {
   invalid: number;
 }
 
+export interface LiquidityZone {
+  kind: 'support' | 'resistance';
+  low: number;
+  high: number;
+  touches: number;
+  label: string;
+}
+
 export interface CandlesResponse {
   ok: boolean;
   pair: string;
@@ -126,6 +134,7 @@ export interface CandlesResponse {
   ema52: LinePoint[];
   wave_pivots?: WaveOverlayPoint[];
   wave_targets?: WaveOverlayTargets | null;
+  zones?: LiquidityZone[];
   open_trade: ChartOpenTrade | null;
   markers: ChartMarker[];
   error?: string;

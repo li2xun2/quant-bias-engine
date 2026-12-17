@@ -136,3 +136,5 @@ Replace the minimalist web admin table with a **sleek, high-craft dark-mode quan
   - `wave_pivots`: `Array<{ time: number, value: number, kind: "H"|"L", label: string }>`（串联折线并在顶点/底点标出箭头与 `浪A / 浪B / 浪C / 顶 / 底` 标签）；
   - `wave_targets`: `{ dir: "UP"|"DOWN", t1: number, t1618: number, invalid: number } | null`（可选叠加对数波浪扩展目标虚线）。
 - **Android 客户端建议**：在 K 线工具栏同步增加 `3D / 1W` 周期选项及「波浪划线」开关（持久化至本地偏好），与 Web 桌面驾驶舱保持一致体验。
+- **支撑/阻力流动性色带（前端可一键开关）**：
+  - `zones`: `Array<{ kind: "resistance"|"support", low: number, high: number, touches: number, label: string }>`（按 5-bar 分形高低点 + 波浪主拐点聚类 + `0.35×ATR(14)` 带宽，返回当前价上方最多 2 个强阻力/卖方流动性区与下方最多 2 个强支撑/买方流动性区）。

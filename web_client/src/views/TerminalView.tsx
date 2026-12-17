@@ -12,6 +12,7 @@ import {
 } from 'lightweight-charts';
 import {
   AlertTriangle,
+  Layers,
   Loader2,
   RefreshCw,
   SlidersHorizontal,
@@ -100,6 +101,13 @@ export function TerminalView({
       return true;
     }
   });
+  const [showLiquidityZones, setShowLiquidityZones] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('qbc_show_liquidity_zones') !== '0';
+    } catch {
+      return true;
+    }
+  });
 
   const toggleWaveOverlay = () => {
     setShowWaveOverlay((prev) => {
@@ -113,12 +121,25 @@ export function TerminalView({
     });
   };
 
+  const toggleLiquidityZones = () => {
+    setShowLiquidityZones((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem('qbc_show_liquidity_zones', next ? '1' : '0');
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  };
+
   const containerRef = useRef<HTMLDivElement | null>(null);
   const chartRef = useRef<IChartApi | null>(null);
   const candleSeriesRef = useRef<ISeriesApi<'Candlestick'> | null>(null);
   const ema20SeriesRef = useRef<ISeriesApi<'Line'> | null>(null);
   const ema52SeriesRef = useRef<ISeriesApi<'Line'> | null>(null);
   const waveSeriesRef = useRef<ISeriesApi<'Line'> | null>(null);
+  const zoneSeriesRef = useRef<ISeriesApi<'Baseline'>[]>([]);
   const priceLinesRef = useRef<IPriceLine[]>([]);
 
   const loadCandles = async () => {
@@ -230,6 +251,7 @@ export function TerminalView({
       ema20SeriesRef.current = null;
       ema52SeriesRef.current = null;
       waveSeriesRef.current = null;
+      zoneSeriesRef.current = [];
       priceLinesRef.current = [];
     };
   }, []);
@@ -284,11 +306,57 @@ export function TerminalView({
     );
     candleSeries.setMarkers(mergedMarkers);
 
-    // Clear old price lines
+    // Clear old price lines & liquidity zone bands
     for (const pl of priceLinesRef.current) {
       candleSeries.removePriceLine(pl);
     }
     priceLinesRef.current = [];
+    for (const zs of zoneSeriesRef.current) {
+      try {
+        chart.removeSeries(zs);
+      } catch {
+        // ignore already removed
+      }
+    }
+    zoneSeriesRef.current = [];
+
+    if (showLiquidityZones && chartData.zones && chartData.zones.length > 0 && chartData.candles.length >= 2) {
+      const tStart = chartData.candles[0].time as UTCTimestamp;
+      const tEnd = chartData.candles[chartData.candles.length - 1].time as UTCTimestamp;
+      for (const z of chartData.zones) {
+        const isRes = z.kind === 'resistance';
+        const band = chart.addBaselineSeries({
+          baseValue: { type: 'price', price: z.low },
+          topLineColor: isRes ? 'rgba(255, 69, 58, 0.42)' : 'rgba(48, 209, 88, 0.42)',
+          topFillColor1: isRes ? 'rgba(255, 69, 58, 0.14)' : 'rgba(48, 209, 88, 0.14)',
+          topFillColor2: isRes ? 'rgba(255, 69, 58, 0.08)' : 'rgba(48, 209, 88, 0.08)',
+          bottomLineColor: 'transparent',
+          bottomFillColor1: 'transparent',
+          bottomFillColor2: 'transparent',
+          lineWidth: 1,
+          priceLineVisible: false,
+          lastValueVisible: false,
+          crosshairMarkerVisible: false,
+          autoscaleInfoProvider: () => null,
+        });
+        band.setData([
+          { time: tStart, value: z.high },
+          { time: tEnd, value: z.high },
+        ]);
+        zoneSeriesRef.current.push(band);
+
+        priceLinesRef.current.push(
+          candleSeries.createPriceLine({
+            price: z.low,
+            color: isRes ? 'rgba(255, 69, 58, 0.30)' : 'rgba(48, 209, 88, 0.30)',
+            lineWidth: 1,
+            lineStyle: LineStyle.Dotted,
+            axisLabelVisible: true,
+            title: z.label,
+          }),
+        );
+      }
+    }
 
     if (chartData.open_trade) {
       const tr = chartData.open_trade;
@@ -396,7 +464,7 @@ export function TerminalView({
     }
 
     chart.timeScale().fitContent();
-  }, [chartData, showWaveOverlay]);
+  }, [chartData, showWaveOverlay, showLiquidityZones]);
 
   const activeTrade =
     portfolio?.open_trades.find((t) => t.pair === selectedPair) ?? null;
@@ -481,6 +549,20 @@ export function TerminalView({
             </button>
             <button
               type="button"
+              onClick={toggleLiquidityZones}
+              title="切换支撑/阻力流动性色带区间"
+              className={cn(
+                'flex h-8 items-center gap-1.5 rounded-[9px] px-2.5 text-[12px] font-medium border transition-colors',
+                showLiquidityZones
+                  ? 'bg-[#30D158]/16 border-[#30D158]/40 text-[#5DE27B]'
+                  : 'bg-[#141416] border-white/[0.08] text-[rgba(235,235,245,0.58)] hover:text-white',
+              )}
+            >
+              <Layers className="h-3.5 w-3.5" strokeWidth={1.7} />
+              <span>流动性区</span>
+            </button>
+            <button
+              type="button"
               onClick={() => void loadCandles()}
               disabled={loading}
               aria-label="刷新 K 线"
@@ -516,6 +598,12 @@ export function TerminalView({
             {showWaveOverlay && (
               <span className="flex items-center gap-1.5 text-[#FFB340]">
                 <span className="h-[2px] w-3 bg-[#FF9F0A]" /> 波浪趋势
+              </span>
+            )}
+            {showLiquidityZones && (
+              <span className="hidden md:flex items-center gap-1.5 text-[rgba(235,235,245,0.72)]">
+                <span className="h-2.5 w-3 rounded-[2px] bg-[#FF453A]/25 border border-[#FF453A]/50" /> 阻力区
+                <span className="h-2.5 w-3 rounded-[2px] bg-[#30D158]/25 border border-[#30D158]/50 ml-1" /> 支撑区
               </span>
             )}
             <span className="hidden sm:flex items-center gap-1.5">
