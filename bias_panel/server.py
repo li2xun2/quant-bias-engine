@@ -1,6 +1,7 @@
 import base64
 import json
 import math
+import mimetypes
 import os
 import sqlite3
 import time
@@ -17,6 +18,7 @@ ALERTS_FILE = Path("/data/alerts.json")
 ATH_FILE = Path("/data/equity_ath.json")
 LIVE_DB_FILE = Path("/data/tradesv3_live.sqlite")
 INDEX_HTML_FILE = Path(__file__).parent / "index.html"
+WEB_DIST_DIR = Path(os.environ.get("WEB_DIST_DIR", "/web_dist"))
 TOKEN = os.environ.get("BIAS_PANEL_TOKEN", "ChangeMe123!")
 
 FT_API_BASE = os.environ.get("FT_API_BASE", "http://freqtrade:8080/api/v1").rstrip("/")
@@ -895,13 +897,40 @@ class Handler(BaseHTTPRequestHandler):
             return self._proxy_freqtrade("DELETE")
         self._send(404, {"error": "not found"})
 
+    def _serve_static_file(self, file_path: Path):
+        raw = file_path.read_bytes()
+        ctype, _ = mimetypes.guess_type(str(file_path))
+        if not ctype:
+            ctype = "application/octet-stream"
+        if ctype.startswith(("text/", "application/javascript", "application/json", "image/svg")):
+            ctype = f"{ctype}; charset=utf-8"
+        self.send_response(200)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(raw)))
+        if "/assets/" in str(file_path).replace("\\", "/"):
+            self.send_header("Cache-Control", "public, max-age=31536000, immutable")
+        else:
+            self.send_header("Cache-Control", "no-cache")
+        self.send_header("Access-Control-Allow-Origin", "*")
+        self.end_headers()
+        self.wfile.write(raw)
+
+    def _serve_spa_index(self):
+        dist_index = WEB_DIST_DIR / "index.html"
+        if dist_index.is_file():
+            return self._serve_static_file(dist_index)
+        html = INDEX_HTML_FILE.read_text(encoding="utf-8") if INDEX_HTML_FILE.exists() else HTML_PAGE
+        self._send(200, html, "text/html")
+
     def do_GET(self):
         parsed = urlparse(self.path)
         if parsed.path.startswith("/api/v1/"):
             return self._proxy_freqtrade("GET")
-        if parsed.path in ("/", "/graph", "/trade", "/dashboard", "/backtest"):
+        if parsed.path == "/legacy":
             html = INDEX_HTML_FILE.read_text(encoding="utf-8") if INDEX_HTML_FILE.exists() else HTML_PAGE
-            self._send(200, html, "text/html")
+            return self._send(200, html, "text/html")
+        if parsed.path in ("/", "/graph", "/trade", "/dashboard", "/backtest", "/overview", "/terminal", "/control", "/analytics", "/copilot"):
+            return self._serve_spa_index()
         elif parsed.path == "/api/bias":
             if not self._auth():
                 return self._send(401, {"error": "unauthorized"})
@@ -943,6 +972,17 @@ class Handler(BaseHTTPRequestHandler):
             except Exception as e:
                 self._send(500, {"ok": False, "error": str(e)})
         else:
+            # Serve built React static assets from WEB_DIST_DIR (with path-traversal guard)
+            if WEB_DIST_DIR.is_dir() and not parsed.path.startswith("/api/"):
+                rel = parsed.path.lstrip("/")
+                if rel:
+                    candidate = (WEB_DIST_DIR / rel).resolve()
+                    try:
+                        candidate.relative_to(WEB_DIST_DIR.resolve())
+                        if candidate.is_file():
+                            return self._serve_static_file(candidate)
+                    except ValueError:
+                        pass
             self._send(404, {"error": "not found"})
 
     def do_POST(self):
