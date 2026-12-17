@@ -843,6 +843,66 @@ export function TerminalView({
           )}
         </div>
 
+        {/* 1.5 Macro 12H Zero-Axis & Vegas Tunnel Risk Anchors */}
+        {chartData?.macro_anchors && (
+          <div className="rounded-2xl bg-[#1C1C1E] border border-white/[0.08] p-4 space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[13px] font-semibold text-white">
+                12H 归零轴 & 维加斯坐标
+              </span>
+              {chartData.macro_anchors['12h_zero_axis_status'] && (
+                <span
+                  className={cn(
+                    'rounded-md px-1.5 py-0.5 text-[10.5px] font-medium',
+                    chartData.macro_anchors['12h_zero_axis_status'].includes('多头')
+                      ? 'bg-[#30D158]/15 text-[#5DE27B]'
+                      : chartData.macro_anchors['12h_zero_axis_status'].includes('警戒')
+                        ? 'bg-[#FF9F0A]/18 text-[#FFB340]'
+                        : 'bg-[#FF453A]/15 text-[#FF6961]',
+                  )}
+                >
+                  {chartData.macro_anchors['12h_zero_axis_status']}
+                </span>
+              )}
+            </div>
+
+            <div className="grid grid-cols-2 gap-2 font-mono text-[11.5px] tabular-nums">
+              <div className="rounded-xl bg-[#141416] border border-white/[0.06] px-2.5 py-2">
+                <div className="text-[10px] text-[rgba(235,235,245,0.44)]">12H EMA52 (大周期损)</div>
+                <div className="text-[#FFB340] font-semibold mt-0.5">
+                  {chartData.macro_anchors['12h_ema52']
+                    ? formatPrice(chartData.macro_anchors['12h_ema52'])
+                    : '--'}
+                </div>
+              </div>
+              <div className="rounded-xl bg-[#141416] border border-white/[0.06] px-2.5 py-2">
+                <div className="text-[10px] text-[rgba(235,235,245,0.44)]">12H 3K 归零轴参考</div>
+                <div className="text-[#FF6961] font-semibold mt-0.5">
+                  {chartData.macro_anchors['12h_zero_axis_3bar']
+                    ? formatPrice(chartData.macro_anchors['12h_zero_axis_3bar'])
+                    : '--'}
+                </div>
+              </div>
+              <div className="rounded-xl bg-[#141416] border border-white/[0.06] px-2.5 py-2 col-span-2 flex items-center justify-between">
+                <span className="text-[10.5px] text-[rgba(235,235,245,0.48)]">4H 维加斯隧道 (144~169)</span>
+                <span className="text-white">
+                  {chartData.macro_anchors['4h_vegas_144'] && chartData.macro_anchors['4h_vegas_169']
+                    ? `${formatPrice(chartData.macro_anchors['4h_vegas_144'])} ~ ${formatPrice(chartData.macro_anchors['4h_vegas_169'])}`
+                    : '--'}
+                </span>
+              </div>
+              <div className="rounded-xl bg-[#141416] border border-white/[0.06] px-2.5 py-2 col-span-2 flex items-center justify-between">
+                <span className="text-[10.5px] text-[rgba(235,235,245,0.48)]">12H MACD (DIF / DEA)</span>
+                <span className="text-[rgba(235,235,245,0.82)]">
+                  {typeof chartData.macro_anchors['12h_dif'] === 'number'
+                    ? `${chartData.macro_anchors['12h_dif'] >= 0 ? '+' : ''}${chartData.macro_anchors['12h_dif'].toFixed(2)} / ${chartData.macro_anchors['12h_dea']?.toFixed(2) ?? '--'}`
+                    : '--'}
+                </span>
+              </div>
+            </div>
+          </div>
+        )}
+
         {/* 2. Quick Bias & Engine Override */}
         <div className="rounded-2xl bg-[#1C1C1E] border border-white/[0.08] p-4 space-y-3">
           <div className="flex items-center justify-between">

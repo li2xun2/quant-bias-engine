@@ -132,6 +132,20 @@ export interface LiquidityZone {
   reason?: string;
 }
 
+export interface MacroAnchors {
+  '4h_ema20'?: number;
+  '4h_ema52'?: number;
+  '4h_vegas_144'?: number;
+  '4h_vegas_169'?: number;
+  '12h_ema26'?: number;
+  '12h_ema52'?: number;
+  '12h_dif'?: number;
+  '12h_dea'?: number;
+  '12h_zero_axis_3bar'?: number;
+  '12h_zero_axis_status'?: string;
+  '12h_log_macd'?: string;
+}
+
 export interface CandlesResponse {
   ok: boolean;
   pair: string;
@@ -142,6 +156,7 @@ export interface CandlesResponse {
   wave_pivots?: WaveOverlayPoint[];
   wave_targets?: WaveOverlayTargets | null;
   zones?: LiquidityZone[];
+  macro_anchors?: MacroAnchors | null;
   open_trade: ChartOpenTrade | null;
   markers: ChartMarker[];
   error?: string;

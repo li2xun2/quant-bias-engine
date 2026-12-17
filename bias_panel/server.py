@@ -208,9 +208,19 @@ def _ema_list(vals, period: int):
     return out
 
 
-def _analyze_pair_4h_12h(pair: str):
+MACRO_ANCHOR_CACHE = {}  # pair -> {"ts": float, "data": dict}
+MACRO_ANCHOR_TTL = 300  # 5 分钟缓存
+
+
+def _analyze_pair_4h_12h(pair: str, force: bool = False):
+    now = time.time()
+    cached = MACRO_ANCHOR_CACHE.get(pair)
+    if (not force) and cached and (now - cached["ts"] < MACRO_ANCHOR_TTL):
+        return dict(cached["data"])
+
     contract = pair_to_gate_contract(pair)
-    k4 = _fetch_gate_klines(contract, "4h", limit=120)
+    # 必须拉足 360 根 4H（60 天 = 120 根 12H），确保 4H EMA169 与 12H EMA52/MACD 完全收敛零误差
+    k4 = _fetch_gate_klines(contract, "4h", limit=360)
     if len(k4) < 60:
         return {"pair": pair, "error": "K线不足"}
     closes = [x["c"] for x in k4]
@@ -220,6 +230,8 @@ def _analyze_pair_4h_12h(pair: str):
 
     ema20_4h = math.exp(_ema_list(log_c, 20)[-1])
     ema52_4h = math.exp(_ema_list(log_c, 52)[-1])
+    vegas_144 = _ema_list(closes, 144)[-1]
+    vegas_169 = _ema_list(closes, 169)[-1]
     last = closes[-1]
     hi10 = max(highs[-10:])
     lo10 = min(lows[-10:])
@@ -227,16 +239,31 @@ def _analyze_pair_4h_12h(pair: str):
     fib382 = math.exp(log_lo + 0.382 * (log_hi - log_lo))
     fib618 = math.exp(log_lo + 0.618 * (log_hi - log_lo))
 
-    # 4H 合成 12H 对数 MACD 柱体（每 3 根 4H 取 1 根收盘）
-    c12 = [log_c[i] for i in range(2, len(log_c), 3)]
+    # 严格对齐 UTC 00:00 / 12:00 收盘的 12H K 线（4H 起始 08:00 收于 12:00，起始 20:00 收于 00:00）
+    c12_px = []
+    c12_log = []
+    for i, bar in enumerate(k4):
+        hr = (int(bar["t"]) // 3600) % 24
+        if hr in (8, 20) or i == len(k4) - 1:
+            c12_px.append(bar["c"])
+            c12_log.append(log_c[i])
+
     macd_12h_state = "数据不足"
-    if len(c12) >= 35:
-        e12 = _ema_list(c12, 12)
-        e26 = _ema_list(c12, 26)
-        dif = [a - b for a, b in zip(e12, e26)]
-        dea = _ema_list(dif, 9)
-        hist = [a - b for a, b in zip(dif, dea)]
-        h1, h2, h3 = hist[-4], hist[-3], hist[-2]  # 严格已收盘 12H 柱体
+    dif_12h = 0.0
+    dea_12h = 0.0
+    ema26_12h = 0.0
+    ema52_12h = 0.0
+    zero_axis_3bar = 0.0
+    zero_axis_status = "未知"
+
+    if len(c12_px) >= 35:
+        # 1. 对数 MACD 判断动能衰竭（供 V25a/Copilot）
+        e12_l = _ema_list(c12_log, 12)
+        e26_l = _ema_list(c12_log, 26)
+        dif_l = [a - b for a, b in zip(e12_l, e26_l)]
+        dea_l = _ema_list(dif_l, 9)
+        hist_l = [a - b for a, b in zip(dif_l, dea_l)]
+        h1, h2, h3 = hist_l[-4], hist_l[-3], hist_l[-2]
         if h3 < 0 and h3 > h2 > h1:
             macd_12h_state = "空头缩脚衰竭(防反抽)"
         elif h3 < 0 and h3 < h2:
@@ -248,19 +275,59 @@ def _analyze_pair_4h_12h(pair: str):
         else:
             macd_12h_state = "零轴附近粘合震荡"
 
-    return {
+        # 2. 标准价格坐标 12H MACD & 12H EMA26/52（对齐 TradingView / 交易所原生指标）
+        e12_p = _ema_list(c12_px, 12)
+        e26_p = _ema_list(c12_px, 26)
+        e52_p = _ema_list(c12_px, 52)
+        dif_p = [a - b for a, b in zip(e12_p, e26_p)]
+        dea_p = _ema_list(dif_p, 9)
+        dif_12h = dif_p[-1]
+        dea_12h = dea_p[-1]
+        ema26_12h = e26_p[-1]
+        ema52_12h = e52_p[-1]
+
+        # 二分反推：若维持 3 根 12H 收盘在此价位，使 12H DIF 正式归零轴的价格
+        prev_c12 = c12_px[:-1]
+        lo_p, hi_p = last * 0.5, last * 1.8
+        for _ in range(36):
+            mid_p = 0.5 * (lo_p + hi_p)
+            test_arr = prev_c12 + [mid_p, mid_p, mid_p]
+            if (_ema_list(test_arr, 12)[-1] - _ema_list(test_arr, 26)[-1]) < 0:
+                lo_p = mid_p
+            else:
+                hi_p = mid_p
+        zero_axis_3bar = 0.5 * (lo_p + hi_p)
+
+        if dif_12h >= 0:
+            zero_axis_status = "已站上零轴(多头)"
+        elif abs(dif_12h) / max(last, 1e-9) < 0.025:
+            zero_axis_status = "逼近零轴(警戒)"
+        else:
+            zero_axis_status = "零轴下方(空头)"
+
+    res = {
         "pair": pair,
-        "last": round(last, 2),
+        "last": round(last, 4),
         "vs_4h_ema20_pct": round((last / ema20_4h - 1.0) * 100.0, 2),
         "vs_4h_ema52_pct": round((last / ema52_4h - 1.0) * 100.0, 2),
-        "4h_ema20": round(ema20_4h, 2),
-        "4h_ema52": round(ema52_4h, 2),
-        "log_fib382": round(fib382, 2),
-        "log_fib618": round(fib618, 2),
-        "4h_swing_hi": round(hi10, 2),
-        "4h_swing_lo": round(lo10, 2),
+        "4h_ema20": round(ema20_4h, 4),
+        "4h_ema52": round(ema52_4h, 4),
+        "4h_vegas_144": round(vegas_144, 4),
+        "4h_vegas_169": round(vegas_169, 4),
+        "12h_ema26": round(ema26_12h, 4),
+        "12h_ema52": round(ema52_12h, 4),
+        "12h_dif": round(dif_12h, 2),
+        "12h_dea": round(dea_12h, 2),
+        "12h_zero_axis_3bar": round(zero_axis_3bar, 4),
+        "12h_zero_axis_status": zero_axis_status,
+        "log_fib382": round(fib382, 4),
+        "log_fib618": round(fib618, 4),
+        "4h_swing_hi": round(hi10, 4),
+        "4h_swing_lo": round(lo10, 4),
         "12h_log_macd": macd_12h_state,
     }
+    MACRO_ANCHOR_CACHE[pair] = {"ts": now, "data": res}
+    return dict(res)
 
 
 def _call_deepseek(messages):
@@ -882,6 +949,13 @@ def get_pair_chart_data(pair: str, timeframe: str = "15m", limit: int = 320):
     ema52 = [{"time": raw[i]["t"], "value": round(e52[i], 4)} for i in range(len(raw))]
     wave_pivots, wave_targets = _compute_wave_overlay(raw, pair, tf)
     zones = _compute_liquidity_zones(raw, wave_pivots, pair)
+    macro_anchors = None
+    try:
+        ma = _analyze_pair_4h_12h(pair, force=False)
+        if "error" not in ma:
+            macro_anchors = ma
+    except Exception:
+        macro_anchors = None
 
     # Read open & recent closed trades for this pair from live SQLite (read-only)
     open_trade = None
@@ -946,6 +1020,7 @@ def get_pair_chart_data(pair: str, timeframe: str = "15m", limit: int = 320):
         "wave_pivots": wave_pivots,
         "wave_targets": wave_targets,
         "zones": zones,
+        "macro_anchors": macro_anchors,
         "open_trade": open_trade,
         "markers": markers,
     }
