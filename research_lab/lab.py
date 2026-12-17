@@ -43,13 +43,18 @@ def prepare(exchange, scalp=False, data_root=SOURCE / 'data', *, stop_study=Fals
     return run, image
 
 
-def backtest(run, image, start, end, label, models):
+def backtest(run, image, start, end, label, models, *, fee=None, market_timeout_ms=None):
     folder = run / label
     folder.mkdir()
     span = f'{start:%Y%m%d}-{end:%Y%m%d}'
     command = ['docker','run','--rm','--cpus=2','--memory=2g','-v',f'{run}:/lab',image,
                'backtesting','--userdir','/lab','-c','/lab/config.json','--cache','none',
                '--timerange',span,'--backtest-directory','/lab/'+label,'--export','trades','--strategy-list',*models]
+    if market_timeout_ms is not None:
+        command[3:3] = ['-e', f'FREQTRADE__EXCHANGE__CCXT_ASYNC_CONFIG__TIMEOUT={market_timeout_ms}']
+    if fee is not None:
+        index = command.index('--strategy-list')
+        command[index:index] = ['--fee', str(fee)]
     print(label, span, models, flush=True)
     (folder / 'command.json').write_text(json.dumps(command))
     with (folder / 'run.log').open('wb') as log:
