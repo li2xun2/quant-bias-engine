@@ -1,0 +1,111 @@
+// This source code is subject to the terms of the MIT License
+// Quant Bias Engine — Read-Only Visual Lens (V41c Log-Scale + 4H/1D Structure + 5-Factor Score)
+// Strictly non-repainting (uses confirmed HTF bars with barmerge.lookahead_off).
+// For visual chart alignment on TradingView only; live execution stays on Freqtrade.
+
+//@version=5
+indicator("Quant Bias Engine · Visual Lens (V41c)", shorttitle="QB-Lens", overlay=true)
+
+// === Inputs ===
+showLogEma    = input.bool(true,  "Show Chart Log-EMA 20 / 52", group="Visual Layers")
+show1dEma     = input.bool(true,  "Show 1D Log-EMA20 Macro Line", group="Visual Layers")
+show4hStruct  = input.bool(true,  "Show 4H 10-Bar Structure SL Band", group="Visual Layers")
+showRTargets  = input.bool(true,  "Show 1.5R / 3.0R Reference Targets in HUD", group="HUD Panel")
+showHud       = input.bool(true,  "Show Apple Dark Score HUD", group="HUD Panel")
+
+// === Pure Log-Scale EMA (Matches V25a/V41c Invariance) ===
+f_log_ema(src, len) =>
+    math.exp(ta.ema(math.log(math.max(src, 1e-9)), len))
+
+logEma20 = f_log_ema(close, 20)
+logEma52 = f_log_ema(close, 52)
+
+// === Confirmed Higher Timeframes (Zero Repaint: [1] + lookahead_off) ===
+e20_4h  = request.security(syminfo.tickerid, "240", f_log_ema(close, 20)[1], barmerge.gaps_off, barmerge.lookahead_off)
+e52_4h  = request.security(syminfo.tickerid, "240", f_log_ema(close, 52)[1], barmerge.gaps_off, barmerge.lookahead_off)
+hi10_4h = request.security(syminfo.tickerid, "240", ta.highest(high, 10)[1], barmerge.gaps_off, barmerge.lookahead_off)
+lo10_4h = request.security(syminfo.tickerid, "240", ta.lowest(low, 10)[1],   barmerge.gaps_off, barmerge.lookahead_off)
+atr_4h  = request.security(syminfo.tickerid, "240", ta.atr(14)[1],           barmerge.gaps_off, barmerge.lookahead_off)
+atrMed  = request.security(syminfo.tickerid, "240", ta.percentile_nearest_rank(ta.atr(14) / close, 60, 50)[1], barmerge.gaps_off, barmerge.lookahead_off)
+
+e20_1d  = request.security(syminfo.tickerid, "D",   f_log_ema(close, 20)[1], barmerge.gaps_off, barmerge.lookahead_off)
+c_1d    = request.security(syminfo.tickerid, "D",   close[1],                barmerge.gaps_off, barmerge.lookahead_off)
+
+// 4H Structural Stop-Loss Anchors (0.3% buffer)
+slShort = hi10_4h * 1.003
+slLong  = lo10_4h * 0.997
+
+// === Plots ===
+plot(showLogEma ? logEma20 : na, "Log-EMA 20", color=color.new(#0A84FF, 10), linewidth=2)
+plot(showLogEma ? logEma52 : na, "Log-EMA 52", color=color.new(#5E5CE6, 15), linewidth=2)
+plot(show1dEma  ? e20_1d   : na, "1D Log-EMA20", color=color.new(#FF9F0A, 15), linewidth=2, style=plot.style_linebr)
+
+plot(show4hStruct ? slShort : na, "4H Short SL", color=color.new(#FF453A, 45), linewidth=1, style=plot.style_stepline)
+plot(show4hStruct ? slLong  : na, "4H Long SL",  color=color.new(#30D158, 45), linewidth=1, style=plot.style_stepline)
+
+// === 5-Factor Non-Repainting Score (0 - 100) ===
+// F1: 1D Macro Trend (25 pts)
+f1_bull = close > e20_1d ? 25 : 0
+f1_bear = close < e20_1d ? 25 : 0
+
+// F2: 4H Trend Alignment (25 pts)
+f2_bull = e20_4h > e52_4h ? 25 : 0
+f2_bear = e20_4h < e52_4h ? 25 : 0
+
+// F3: Chart Momentum Alignment (20 pts)
+f3_bull = logEma20 > logEma52 and close > logEma20 ? 20 : (close > logEma20 ? 10 : 0)
+f3_bear = logEma20 < logEma52 and close < logEma20 ? 20 : (close < logEma20 ? 10 : 0)
+
+// F4: Volatility Storm Check (15 pts — penalizes >1.5x ATR storm like V15d)
+atrPct4h = atr_4h / math.max(close, 1e-9)
+isStorm  = not na(atrMed) and atrMed > 0 and atrPct4h > atrMed * 1.5
+f4_vol   = isStorm ? 5 : 15
+
+// F5: Structural SL Safety Distance (15 pts — ideal 1.2% to 6.5%)
+distShort = (slShort - close) / math.max(close, 1e-9)
+distLong  = (close - slLong)  / math.max(close, 1e-9)
+f5_bull = distLong  >= 0.010 and distLong  <= 0.070 ? 15 : 5
+f5_bear = distShort >= 0.010 and distShort <= 0.070 ? 15 : 5
+
+bullScore = f1_bull + f2_bull + f3_bull + f4_vol + f5_bull
+bearScore = f1_bear + f2_bear + f3_bear + f4_vol + f5_bear
+
+// AUTO Mode State (Matches V40a Zero-Slot-Conflict Rule)
+is1dBull  = c_1d > e20_1d
+is4hBull  = e20_4h > e52_4h
+autoMode  = (is1dBull == is4hBull) ? "SWING" : "SCALP (Conflict)"
+autoBias  = is4hBull and is1dBull ? "LONG" : (not is4hBull and not is1dBull ? "SHORT" : "CONFLICT")
+
+// Reference 1.5R / 3.0R Targets from Current Close vs 4H SL
+isBearPrimary = bearScore >= bullScore
+refSl   = isBearPrimary ? slShort : slLong
+rUnit   = math.abs(close - refSl)
+tp15    = isBearPrimary ? close - 1.5 * rUnit : close + 1.5 * rUnit
+tp30    = isBearPrimary ? close - 3.0 * rUnit : close + 3.0 * rUnit
+
+// === Apple Dark HUD Table ===
+var table hud = table.new(position.top_right, 2, 7, bgcolor=color.new(#1C1C1E, 10), border_color=color.new(#FFFFFF, 85), border_width=1)
+
+if barstate.islast and showHud
+    biasCol = autoBias == "LONG" ? #30D158 : (autoBias == "SHORT" ? #FF453A : #FF9F0A)
+    table.cell(hud, 0, 0, "Quant Bias Lens", text_color=#FFFFFF, text_size=size.small, text_halign=text.align_left)
+    table.cell(hud, 1, 0, autoBias + " · " + autoMode, text_color=biasCol, text_size=size.small, text_halign=text.align_right)
+
+    table.cell(hud, 0, 1, "Long / Short Score", text_color=#8E8E93, text_size=size.small, text_halign=text.align_left)
+    table.cell(hud, 1, 1, str.tostring(bullScore) + " / " + str.tostring(bearScore), text_color=#FFFFFF, text_size=size.small, text_halign=text.align_right)
+
+    table.cell(hud, 0, 2, "4H Volatility", text_color=#8E8E93, text_size=size.small, text_halign=text.align_left)
+    table.cell(hud, 1, 2, isStorm ? "STORM (>1.5x)" : "NORMAL", text_color=isStorm ? #FF9F0A : #30D158, text_size=size.small, text_halign=text.align_right)
+
+    table.cell(hud, 0, 3, "4H Struct SL", text_color=#8E8E93, text_size=size.small, text_halign=text.align_left)
+    table.cell(hud, 1, 3, str.tostring(refSl, format.mintick), text_color=#FF453A, text_size=size.small, text_halign=text.align_right)
+
+    if showRTargets
+        table.cell(hud, 0, 4, "1.5R Target", text_color=#8E8E93, text_size=size.small, text_halign=text.align_left)
+        table.cell(hud, 1, 4, str.tostring(tp15, format.mintick), text_color=#30D158, text_size=size.small, text_halign=text.align_right)
+
+        table.cell(hud, 0, 5, "3.0R Target", text_color=#8E8E93, text_size=size.small, text_halign=text.align_left)
+        table.cell(hud, 1, 5, str.tostring(tp30, format.mintick), text_color=#64D2FF, text_size=size.small, text_halign=text.align_right)
+
+    table.cell(hud, 0, 6, "1D Log-EMA20", text_color=#8E8E93, text_size=size.small, text_halign=text.align_left)
+    table.cell(hud, 1, 6, str.tostring(e20_1d, format.mintick), text_color=#FF9F0A, text_size=size.small, text_halign=text.align_right)

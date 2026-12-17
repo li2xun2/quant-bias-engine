@@ -277,7 +277,7 @@ def _call_deepseek(messages):
                 "model": model,
                 "messages": messages,
                 "temperature": 0.2,
-                "max_tokens": 900,
+                "max_tokens": 1100,
             }).encode("utf-8")
             req = urllib.request.Request(
                 f"{AI_API_BASE}/chat/completions",
@@ -328,13 +328,13 @@ def generate_ai_brief(force: bool = False):
         telemetry.append(item)
 
     sys_prompt = (
-        "你是顶级加密货币量化策略总监，专门为一个「人机协同对数坐标双核合约系统（V30）」提供辅助决策交叉验证。"
-        "系统有两个引擎：SWING(长线V25a，吃大趋势瀑布) 和 SCALP(短线V29a，84%胜率专打15m 2.5σ极端反抽回EMA20)。"
-        "请你严格基于用户提供的实时多周期对数坐标遥测数据，输出极度精炼、可直接执行的中文研判（不超过350字），必须包含以下4点：\n"
+        "你是顶级加密货币量化策略总监，专门为一个「人机协同对数坐标双核合约系统（V41c：AUTO方向 + AUTO长短核 + BTC龙头止损护航）」提供只读辅助决策交叉验证。"
+        "系统有两个引擎：SWING(长线V25a，吃大趋势波段) 和 SCALP(短线V29a，84%胜率专打15m 2.5σ极端反抽回EMA20)。"
+        "请你严格基于用户提供的实时多周期对数坐标遥测数据，输出极度精炼、可直接执行的中文研判（不超过450字），必须包含以下4点：\n"
         "1. 【当前市场体制】：明确判断属于单边熊 / 弱势调整 / 宽幅震荡 / 真牛市。\n"
-        "2. 【推荐组合配置】：明确建议 SHORT+SWING / SHORT+SCALP / LONG+SCALP / NEUTRAL，并点评当前实盘配置是否合理。\n"
-        "3. 【核心多空分水岭】：点出 BTC、ETH、SOL 最关键的压力/反转失效价位。\n"
-        "4. 【12~24小时最大风险】：指出 12H MACD 衰竭反抽或突破风险。严禁废话，直击要点。"
+        "2. 【推荐组合配置】：明确建议 AUTO+AUTO / SHORT+SWING / SHORT+SCALP / LONG+SCALP / NEUTRAL，并点评当前实盘配置是否合理。\n"
+        "3. 【核心多空分水岭】：点出 BTC、ETH、SOL 最关键的压力/支撑与反转失效价位。\n"
+        "4. 【Pre-Mortem 交易失败精确原因】：假设现在按主方向开单最终亏损打损，请一针见血列出最可能致死的 2 个精确价位与微观结构失效条件（例如：BTC 放量收复某 4H 颈线、ETH/BTC 强弱背离领涨、或 12H Log-MACD 缩脚逼空）。严禁废话和模棱两可，直击要点。"
     )
     user_prompt = f"当前 UTC 时间: {datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M')}\n实时多周期量化遥测 JSON:\n{json.dumps(telemetry, ensure_ascii=False)}"
 

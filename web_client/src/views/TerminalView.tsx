@@ -242,6 +242,18 @@ export function TerminalView({
 
     if (chartData.open_trade) {
       const tr = chartData.open_trade;
+      const lastClose =
+        chartData.candles.length > 0
+          ? chartData.candles[chartData.candles.length - 1].close
+          : tr.open_rate;
+      const rDist = tr.stop_loss > 0 ? Math.abs(tr.open_rate - tr.stop_loss) : 0;
+      const currentR =
+        rDist > 0
+          ? ((tr.is_short ? tr.open_rate - lastClose : lastClose - tr.open_rate) / rDist)
+          : null;
+      const rBadge =
+        currentR !== null ? ` (${currentR >= 0 ? '+' : ''}${currentR.toFixed(2)}R)` : '';
+
       priceLinesRef.current.push(
         candleSeries.createPriceLine({
           price: tr.open_rate,
@@ -249,7 +261,7 @@ export function TerminalView({
           lineWidth: 1,
           lineStyle: LineStyle.Dashed,
           axisLabelVisible: true,
-          title: `入场价 #${tr.trade_id} ${tr.is_short ? '空' : '多'}`,
+          title: `入场价 #${tr.trade_id} ${tr.is_short ? '空' : '多'}${rBadge}`,
         }),
       );
       if (tr.stop_loss > 0) {
@@ -260,7 +272,7 @@ export function TerminalView({
             lineWidth: 1,
             lineStyle: LineStyle.Dashed,
             axisLabelVisible: true,
-            title: '交易所硬止损 SL',
+            title: '交易所硬止损 SL (-1R)',
           }),
         );
       }
@@ -275,6 +287,34 @@ export function TerminalView({
           title: '保本线 BE',
         }),
       );
+      if (rDist > 0) {
+        const tp15 = tr.is_short ? tr.open_rate - 1.5 * rDist : tr.open_rate + 1.5 * rDist;
+        const tp30 = tr.is_short ? tr.open_rate - 3.0 * rDist : tr.open_rate + 3.0 * rDist;
+        if (tp15 > 0) {
+          priceLinesRef.current.push(
+            candleSeries.createPriceLine({
+              price: tp15,
+              color: 'rgba(48, 209, 88, 0.72)',
+              lineWidth: 1,
+              lineStyle: LineStyle.Dotted,
+              axisLabelVisible: true,
+              title: '1.5R 目标位',
+            }),
+          );
+        }
+        if (tp30 > 0) {
+          priceLinesRef.current.push(
+            candleSeries.createPriceLine({
+              price: tp30,
+              color: 'rgba(100, 210, 255, 0.78)',
+              lineWidth: 1,
+              lineStyle: LineStyle.Dotted,
+              axisLabelVisible: true,
+              title: '3.0R 目标位',
+            }),
+          );
+        }
+      }
     }
 
     chart.timeScale().fitContent();
