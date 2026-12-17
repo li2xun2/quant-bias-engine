@@ -875,6 +875,24 @@ class HumanBiasExecutionStrategy(IStrategy):
             pass
         return False
 
+    def custom_exit_price(
+        self,
+        pair: str,
+        trade: Trade,
+        current_time: datetime,
+        proposed_rate: float,
+        current_profit: float,
+        exit_tag: Optional[str],
+        **kwargs,
+    ) -> float:
+        """
+        紧急联动止损（btc_leader_sl_sync）与人工方向退出（manual_bias_exit）绝不能用普通限价单挂在盘口踏空！
+        给予 0.5% 激进保护价（空单买平上浮 0.5% / 多单卖平下浮 0.5%），确保交易所按最优对手价瞬间 100% 吃单成交。
+        """
+        if exit_tag in ("btc_leader_sl_sync", "manual_bias_exit"):
+            return proposed_rate * 1.005 if trade.is_short else proposed_rate * 0.995
+        return proposed_rate
+
     def custom_exit(
         self,
         pair: str,
