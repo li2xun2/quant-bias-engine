@@ -124,3 +124,15 @@ Replace the minimalist web admin table with a **sleek, high-craft dark-mode quan
    - Place mobile client source under `mobile_app/` in a feature branch (e.g., `feat/mobile-apk-flutter`).
    - Include a screenshot/screen-recording of the 4 tabs in your PR description.
    - Optional: add `.github/workflows/build-apk.yml` to automatically attach a debug/release `.apk` artifact on every PR.
+
+
+---
+
+## 附录：长周期 K 线与可开关波浪趋势划线接口契约（v1.2 更新）
+
+`GET /api/candles?pair=BTC/USDT:USDT&timeframe=15m|1h|4h|1d|3d|1w&limit=360`（需 `X-Token`）现已扩展支持：
+- **更长周期与历史深度**：新增 `3d`（3 日线聚合）与 `1w`（周线），`limit` 最高支持 `500` 根；
+- **波浪趋势折线与拐点箭头（前端可一键开关）**：
+  - `wave_pivots`: `Array<{ time: number, value: number, kind: "H"|"L", label: string }>`（串联折线并在顶点/底点标出箭头与 `浪A / 浪B / 浪C / 顶 / 底` 标签）；
+  - `wave_targets`: `{ dir: "UP"|"DOWN", t1: number, t1618: number, invalid: number } | null`（可选叠加对数波浪扩展目标虚线）。
+- **Android 客户端建议**：在 K 线工具栏同步增加 `3D / 1W` 周期选项及「波浪划线」开关（持久化至本地偏好），与 Web 桌面驾驶舱保持一致体验。

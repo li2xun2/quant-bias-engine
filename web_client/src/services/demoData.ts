@@ -26,6 +26,8 @@ const TF_SECONDS: Record<Timeframe, number> = {
   '1h': 3600,
   '4h': 14400,
   '1d': 86400,
+  '3d': 259200,
+  '1w': 604800,
 };
 
 function seededNoise(seed: number): number {

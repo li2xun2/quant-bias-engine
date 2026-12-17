@@ -619,11 +619,122 @@ def _ft_request(endpoint: str, method: str = "GET", payload=None, timeout: int =
         return json.loads(resp.read().decode("utf-8"))
 
 
-def get_pair_chart_data(pair: str, timeframe: str = "15m", limit: int = 200):
-    tf = timeframe if timeframe in ("15m", "1h", "4h", "1d") else "15m"
-    limit = max(60, min(300, int(limit)))
+def _aggregate_klines(raw, group_size: int):
+    if group_size <= 1 or not raw:
+        return raw
+    out = []
+    # Align from the tail so the latest bar is always fresh
+    rem = len(raw) % group_size
+    start = rem if rem else 0
+    for i in range(start, len(raw), group_size):
+        chunk = raw[i : i + group_size]
+        if not chunk:
+            continue
+        out.append({
+            "t": chunk[0]["t"],
+            "o": chunk[0]["o"],
+            "h": max(x["h"] for x in chunk),
+            "l": min(x["l"] for x in chunk),
+            "c": chunk[-1]["c"],
+        })
+    return out
+
+
+def _compute_wave_overlay(raw, pair: str, tf: str):
+    """Compute non-repainting ZigZag wave trend pivots + log-scale targets for any timeframe."""
+    if len(raw) < 12:
+        return [], None
+    base_pct = {
+        "15m": 0.014,
+        "1h": 0.025,
+        "4h": 0.048,
+        "1d": 0.080,
+        "3d": 0.110,
+        "1w": 0.140,
+    }.get(tf, 0.04)
+    if pair.startswith(("XAU", "QQQ")):
+        base_pct *= 0.45
+
+    pivots = []  # (kind, idx, price)
+    direction = 0
+    last_idx = 0
+    last_px = raw[0]["c"]
+
+    for i in range(1, len(raw)):
+        h, l = raw[i]["h"], raw[i]["l"]
+        if direction == 0:
+            if h >= last_px * (1.0 + base_pct):
+                pivots.append(("L", last_idx, last_px))
+                direction, last_idx, last_px = 1, i, h
+            elif l <= last_px * (1.0 - base_pct):
+                pivots.append(("H", last_idx, last_px))
+                direction, last_idx, last_px = -1, i, l
+        elif direction == 1:
+            if h > last_px:
+                last_idx, last_px = i, h
+            elif l <= last_px * (1.0 - base_pct):
+                pivots.append(("H", last_idx, last_px))
+                direction, last_idx, last_px = -1, i, l
+        else:
+            if l < last_px:
+                last_idx, last_px = i, l
+            elif h >= last_px * (1.0 + base_pct):
+                pivots.append(("L", last_idx, last_px))
+                direction, last_idx, last_px = 1, i, h
+
+    if direction != 0:
+        pivots.append(("H" if direction == 1 else "L", last_idx, last_px))
+
+    if len(pivots) < 2:
+        return [], None
+
+    # Deduplicate same-timestamp pivots just in case
+    clean = []
+    for kind, idx, px in pivots:
+        t = raw[idx]["t"]
+        if clean and clean[-1]["time"] == t:
+            continue
+        clean.append({"time": t, "value": round(px, 4), "kind": kind, "label": "顶" if kind == "H" else "底"})
+
+    # Label the last confirmed A -> B -> C wave leg if available
+    wave_targets = None
+    confirmed = clean[:-1] if len(clean) >= 4 else clean
+    if len(confirmed) >= 3:
+        pA, pB, pC = confirmed[-3], confirmed[-2], confirmed[-1]
+        pA["label"] = "浪A"
+        pB["label"] = "浪B"
+        pC["label"] = "浪C"
+        if pA["kind"] == "H" and pB["kind"] == "L" and pC["kind"] == "H":
+            ratio = pB["value"] / max(pA["value"], 1e-9)
+            wave_targets = {
+                "dir": "DOWN",
+                "t1": round(pC["value"] * (ratio ** 1.0), 4),
+                "t1618": round(pC["value"] * (ratio ** 1.618), 4),
+                "invalid": pC["value"],
+            }
+        elif pA["kind"] == "L" and pB["kind"] == "H" and pC["kind"] == "L":
+            ratio = pB["value"] / max(pA["value"], 1e-9)
+            wave_targets = {
+                "dir": "UP",
+                "t1": round(pC["value"] * (ratio ** 1.0), 4),
+                "t1618": round(pC["value"] * (ratio ** 1.618), 4),
+                "invalid": pC["value"],
+            }
+
+    return clean, wave_targets
+
+
+def get_pair_chart_data(pair: str, timeframe: str = "15m", limit: int = 320):
+    tf = timeframe if timeframe in ("15m", "1h", "4h", "1d", "3d", "1w") else "15m"
+    limit = max(60, min(500, int(limit)))
     contract = pair_to_gate_contract(pair)
-    raw = _fetch_gate_klines(contract, tf, limit=limit)
+    if tf == "1w":
+        raw = _fetch_gate_klines(contract, "7d", limit=min(limit, 260))
+    elif tf == "3d":
+        raw_1d = _fetch_gate_klines(contract, "1d", limit=min(limit * 3, 600))
+        raw = _aggregate_klines(raw_1d, 3)
+    else:
+        raw = _fetch_gate_klines(contract, tf, limit=limit)
     closes = [x["c"] for x in raw]
     log_c = [math.log(max(c, 1e-9)) for c in closes]
     e20 = [math.exp(v) for v in _ema_list(log_c, 20)]
@@ -635,6 +746,7 @@ def get_pair_chart_data(pair: str, timeframe: str = "15m", limit: int = 200):
     ]
     ema20 = [{"time": raw[i]["t"], "value": round(e20[i], 4)} for i in range(len(raw))]
     ema52 = [{"time": raw[i]["t"], "value": round(e52[i], 4)} for i in range(len(raw))]
+    wave_pivots, wave_targets = _compute_wave_overlay(raw, pair, tf)
 
     # Read open & recent closed trades for this pair from live SQLite (read-only)
     open_trade = None
@@ -696,6 +808,8 @@ def get_pair_chart_data(pair: str, timeframe: str = "15m", limit: int = 200):
         "candles": candles,
         "ema20": ema20,
         "ema52": ema52,
+        "wave_pivots": wave_pivots,
+        "wave_targets": wave_targets,
         "open_trade": open_trade,
         "markers": markers,
     }

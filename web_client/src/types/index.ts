@@ -2,7 +2,7 @@ export type ViewId = 'overview' | 'terminal' | 'control' | 'analytics' | 'copilo
 
 export type BiasDirection = 'LONG' | 'NEUTRAL' | 'SHORT' | 'AUTO';
 export type EngineMode = 'SWING' | 'SCALP' | 'AUTO';
-export type Timeframe = '15m' | '1h' | '4h' | '1d';
+export type Timeframe = '15m' | '1h' | '4h' | '1d' | '3d' | '1w';
 
 export interface OpenTrade {
   trade_id: number;
@@ -103,6 +103,20 @@ export interface ChartOpenTrade {
   stop_loss: number;
 }
 
+export interface WaveOverlayPoint {
+  time: number;
+  value: number;
+  kind: 'H' | 'L';
+  label: string;
+}
+
+export interface WaveOverlayTargets {
+  dir: 'UP' | 'DOWN';
+  t1: number;
+  t1618: number;
+  invalid: number;
+}
+
 export interface CandlesResponse {
   ok: boolean;
   pair: string;
@@ -110,6 +124,8 @@ export interface CandlesResponse {
   candles: CandlePoint[];
   ema20: LinePoint[];
   ema52: LinePoint[];
+  wave_pivots?: WaveOverlayPoint[];
+  wave_targets?: WaveOverlayTargets | null;
   open_trade: ChartOpenTrade | null;
   markers: ChartMarker[];
   error?: string;
