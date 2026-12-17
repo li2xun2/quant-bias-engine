@@ -729,12 +729,14 @@ def get_pair_chart_data(pair: str, timeframe: str = "15m", limit: int = 320):
     limit = max(60, min(500, int(limit)))
     contract = pair_to_gate_contract(pair)
     if tf == "1w":
-        raw = _fetch_gate_klines(contract, "7d", limit=min(limit, 260))
+        raw = _fetch_gate_klines(contract, "7d", limit=min(limit, 200))
     elif tf == "3d":
         raw_1d = _fetch_gate_klines(contract, "1d", limit=min(limit * 3, 600))
         raw = _aggregate_klines(raw_1d, 3)
+    elif tf == "1d":
+        raw = _fetch_gate_klines(contract, "1d", limit=min(limit, 300))
     else:
-        raw = _fetch_gate_klines(contract, tf, limit=limit)
+        raw = _fetch_gate_klines(contract, tf, limit=min(limit, 360))
     closes = [x["c"] for x in raw]
     log_c = [math.log(max(c, 1e-9)) for c in closes]
     e20 = [math.exp(v) for v in _ema_list(log_c, 20)]
