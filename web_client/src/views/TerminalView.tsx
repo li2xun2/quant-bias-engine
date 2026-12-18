@@ -110,6 +110,7 @@ export function TerminalView({
     }
   });
   const [hoveredZone, setHoveredZone] = useState<LiquidityZone | null>(null);
+  const [hoverPos, setHoverPos] = useState<{ left: number; top: number } | null>(null);
   const activeZonesRef = useRef<LiquidityZone[]>([]);
 
   const toggleWaveOverlay = () => {
@@ -250,15 +251,36 @@ export function TerminalView({
       const zones = activeZonesRef.current;
       if (!param.point || zones.length === 0) {
         setHoveredZone(null);
+        setHoverPos(null);
         return;
       }
       const price = candles.coordinateToPrice(param.point.y);
       if (price === null || !Number.isFinite(price)) {
         setHoveredZone(null);
+        setHoverPos(null);
         return;
       }
       const hit = zones.find((z) => price >= z.low && price <= z.high) ?? null;
-      setHoveredZone((prev) => (prev?.label === hit?.label ? prev : hit));
+      if (!hit) {
+        setHoveredZone(null);
+        setHoverPos(null);
+        return;
+      }
+      const cw = el.clientWidth || 720;
+      const ch = el.clientHeight || 560;
+      const cardW = 356;
+      const cardH = 180;
+      const pad = 16;
+      const left =
+        param.point.x + pad + cardW <= cw - 56
+          ? param.point.x + pad
+          : Math.max(10, param.point.x - cardW - pad);
+      const top =
+        param.point.y + pad + cardH <= ch - 28
+          ? param.point.y + pad
+          : Math.max(10, param.point.y - cardH - pad);
+      setHoveredZone((prev) => (prev?.label === hit.label ? prev : hit));
+      setHoverPos({ left: Math.round(left), top: Math.round(top) });
     };
     chart.subscribeCrosshairMove(handleCrosshair);
 
@@ -645,7 +667,13 @@ export function TerminalView({
           <div ref={containerRef} className="absolute inset-0 w-full h-full" />
 
           {showLiquidityZones && hoveredZone && (
-            <div className="pointer-events-none absolute top-3 left-3 z-20 max-w-[360px] rounded-xl bg-[#1C1C1E]/95 backdrop-blur-md border border-white/[0.12] px-3.5 py-3 shadow-2xl space-y-2">
+            <div
+              style={hoverPos ? { left: hoverPos.left, top: hoverPos.top } : undefined}
+              className={cn(
+                'pointer-events-none absolute z-20 w-[348px] max-w-[calc(100%-24px)] rounded-xl bg-[#1C1C1E]/95 backdrop-blur-md border border-white/[0.12] px-3.5 py-3 shadow-2xl space-y-2',
+                !hoverPos && 'bottom-3 left-3',
+              )}
+            >
               <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
                   <span
@@ -725,8 +753,14 @@ export function TerminalView({
             {chartData.zones.map((z) => (
               <span
                 key={z.label}
-                onMouseEnter={() => setHoveredZone(z)}
-                onMouseLeave={() => setHoveredZone(null)}
+                onMouseEnter={() => {
+                  setHoverPos(null);
+                  setHoveredZone(z);
+                }}
+                onMouseLeave={() => {
+                  setHoveredZone(null);
+                  setHoverPos(null);
+                }}
                 className={cn(
                   'cursor-default rounded-md px-2 py-0.5 text-[11px] font-mono tabular-nums border transition-colors',
                   z.kind === 'resistance'
