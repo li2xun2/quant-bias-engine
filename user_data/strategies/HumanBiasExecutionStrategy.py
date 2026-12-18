@@ -262,6 +262,8 @@ class HumanBiasExecutionStrategy(IStrategy):
                 desired_layers *= self._get_ml_meta_scale(pair, side, entry_tag, current_time)
                 # V42b：3 日线宏观战略逆风缩仓（顺 3D Log-EMA20 满仓 1.0x，逆 3D 缩仓 0.60x，不拦单）
                 desired_layers *= self._get_macro_3d_scale(pair, side, current_time)
+                # V43a：1D 压力/支撑墙性价比倾斜（贴近 1D Log-EMA20 [-3.5%, +1.5%] 撞墙狙击区 1.20x，远离 >12% 追单缩仓 0.80x）
+                desired_layers *= self._get_wall_proximity_scale(pair, side, current_time)
 
         remaining_layers = max(0.0, self._get_global_max_layers() - self._get_portfolio_used_layers())
         layers = min(desired_layers, remaining_layers)
@@ -454,6 +456,41 @@ class HumanBiasExecutionStrategy(IStrategy):
         is_3d_bull = float(c_1d) > float(e60_1d)
         aligned = (not is_3d_bull) if side == "short" else is_3d_bull
         return 1.0 if aligned else 0.60
+
+    def _get_wall_proximity_scale(self, pair: str, side: str, current_time: datetime) -> float:
+        """
+        V43a 1D 压力/支撑墙性价比倾斜（严格无未来函数）：
+        - 做空时价格贴近 1D Log-EMA20（[-3.5%, +1.5%] 撞墙黄金区，止损极近）倾斜 1.20x；
+        - 远离 1D Log-EMA20 超过 12%（半山腰追单）自动缩仓至 0.80x；多头完全对称。
+        """
+        if not self.dp:
+            return 1.0
+        df, _ = self.dp.get_analyzed_dataframe(pair, self.timeframe)
+        if df is None or len(df) == 0 or "ema20_1d" not in df.columns:
+            return 1.0
+        ts = pd.Timestamp(current_time)
+        if df["date"].dt.tz is not None and ts.tzinfo is None:
+            ts = ts.tz_localize(df["date"].dt.tz)
+        sub = df[df["date"] <= ts]
+        if len(sub) == 0:
+            return 1.0
+        last = sub.iloc[-1]
+        e20_1d = last.get("ema20_1d")
+        c = float(last.get("close", 0.0))
+        if pd.isna(e20_1d) or float(e20_1d) <= 0 or c <= 0:
+            return 1.0
+        dist = (c / float(e20_1d)) - 1.0
+        if side == "short":
+            if -0.035 <= dist <= 0.015:
+                return 1.20
+            if dist < -0.120:
+                return 0.80
+        else:
+            if -0.015 <= dist <= 0.035:
+                return 1.20
+            if dist > 0.120:
+                return 0.80
+        return 1.0
 
     @informative("4h")
     def populate_indicators_4h(self, dataframe: DataFrame, metadata: dict) -> DataFrame:
