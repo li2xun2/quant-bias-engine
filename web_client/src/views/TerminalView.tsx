@@ -12,6 +12,7 @@ import {
 } from 'lightweight-charts';
 import {
   AlertTriangle,
+  GitCommitHorizontal,
   Layers,
   Loader2,
   RefreshCw,
@@ -109,6 +110,13 @@ export function TerminalView({
       return true;
     }
   });
+  const [showChannel, setShowChannel] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('qbc_show_channel') !== '0';
+    } catch {
+      return true;
+    }
+  });
   const [hoveredZone, setHoveredZone] = useState<LiquidityZone | null>(null);
   const [hoverPos, setHoverPos] = useState<{ left: number; top: number } | null>(null);
   const activeZonesRef = useRef<LiquidityZone[]>([]);
@@ -137,6 +145,18 @@ export function TerminalView({
     });
   };
 
+  const toggleChannel = () => {
+    setShowChannel((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem('qbc_show_channel', next ? '1' : '0');
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  };
+
   const containerRef = useRef<HTMLDivElement | null>(null);
   const chartRef = useRef<IChartApi | null>(null);
   const candleSeriesRef = useRef<ISeriesApi<'Candlestick'> | null>(null);
@@ -144,6 +164,9 @@ export function TerminalView({
   const ema52SeriesRef = useRef<ISeriesApi<'Line'> | null>(null);
   const waveSeriesRef = useRef<ISeriesApi<'Line'> | null>(null);
   const waveProjSeriesRef = useRef<ISeriesApi<'Line'> | null>(null);
+  const channelUpperRef = useRef<ISeriesApi<'Line'> | null>(null);
+  const channelMidRef = useRef<ISeriesApi<'Line'> | null>(null);
+  const channelLowerRef = useRef<ISeriesApi<'Line'> | null>(null);
   const zoneSeriesRef = useRef<ISeriesApi<'Baseline'>[]>([]);
   const priceLinesRef = useRef<IPriceLine[]>([]);
 
@@ -241,12 +264,43 @@ export function TerminalView({
       crosshairMarkerVisible: true,
     });
 
+    const chUpper = chart.addLineSeries({
+      color: 'rgba(191, 90, 242, 0.85)',
+      lineWidth: 2,
+      lineStyle: LineStyle.Solid,
+      priceLineVisible: false,
+      lastValueVisible: false,
+      crosshairMarkerVisible: false,
+      autoscaleInfoProvider: () => null,
+    });
+    const chMid = chart.addLineSeries({
+      color: 'rgba(191, 90, 242, 0.40)',
+      lineWidth: 1,
+      lineStyle: LineStyle.Dotted,
+      priceLineVisible: false,
+      lastValueVisible: false,
+      crosshairMarkerVisible: false,
+      autoscaleInfoProvider: () => null,
+    });
+    const chLower = chart.addLineSeries({
+      color: 'rgba(191, 90, 242, 0.85)',
+      lineWidth: 2,
+      lineStyle: LineStyle.Solid,
+      priceLineVisible: false,
+      lastValueVisible: false,
+      crosshairMarkerVisible: false,
+      autoscaleInfoProvider: () => null,
+    });
+
     chartRef.current = chart;
     candleSeriesRef.current = candles;
     ema20SeriesRef.current = ema20;
     ema52SeriesRef.current = ema52;
     waveSeriesRef.current = waveLine;
     waveProjSeriesRef.current = waveProjLine;
+    channelUpperRef.current = chUpper;
+    channelMidRef.current = chMid;
+    channelLowerRef.current = chLower;
 
     const ro = new ResizeObserver(() => {
       if (el && chartRef.current) {
@@ -305,6 +359,9 @@ export function TerminalView({
       ema52SeriesRef.current = null;
       waveSeriesRef.current = null;
       waveProjSeriesRef.current = null;
+      channelUpperRef.current = null;
+      channelMidRef.current = null;
+      channelLowerRef.current = null;
       zoneSeriesRef.current = [];
       priceLinesRef.current = [];
     };
@@ -317,8 +374,11 @@ export function TerminalView({
     const ema52Series = ema52SeriesRef.current;
     const waveSeries = waveSeriesRef.current;
     const waveProjSeries = waveProjSeriesRef.current;
+    const chUpper = channelUpperRef.current;
+    const chMid = channelMidRef.current;
+    const chLower = channelLowerRef.current;
     const chart = chartRef.current;
-    if (!candleSeries || !ema20Series || !ema52Series || !waveSeries || !waveProjSeries || !chart || !chartData?.ok) return;
+    if (!candleSeries || !ema20Series || !ema52Series || !waveSeries || !waveProjSeries || !chUpper || !chMid || !chLower || !chart || !chartData?.ok) return;
 
     candleSeries.setData(
       chartData.candles.map((c) => ({
@@ -355,6 +415,11 @@ export function TerminalView({
       text: p.label,
     }));
     waveProjSeries.setMarkers(projMarkers);
+
+    const ch = showChannel ? chartData.channel : null;
+    chUpper.setData(ch ? ch.upper.map((p) => ({ time: p.time as UTCTimestamp, value: p.value })) : []);
+    chMid.setData(ch ? ch.mid.map((p) => ({ time: p.time as UTCTimestamp, value: p.value })) : []);
+    chLower.setData(ch ? ch.lower.map((p) => ({ time: p.time as UTCTimestamp, value: p.value })) : []);
 
     const waveMarkers: SeriesMarker<Time>[] = wavePivots.map((p) => ({
       time: p.time as UTCTimestamp,
@@ -566,8 +631,9 @@ export function TerminalView({
       }
     }
 
+    chart.priceScale('right').applyOptions({ autoScale: true });
     chart.timeScale().fitContent();
-  }, [chartData, showWaveOverlay, showLiquidityZones]);
+  }, [chartData, showWaveOverlay, showLiquidityZones, showChannel]);
 
   const activeTrade =
     portfolio?.open_trades.find((t) => t.pair === selectedPair) ?? null;
@@ -597,8 +663,8 @@ export function TerminalView({
   };
 
   return (
-    <div className="flex flex-col xl:flex-row gap-4 min-h-[calc(100vh-108px)]">
-      {/* Main Full-Height Chart Workspace */}
+    <div className="flex flex-col xl:flex-row xl:items-start gap-4">
+      {/* Main Fixed-Height Chart Workspace (never stretched by right drawer) */}
       <section className="flex-1 min-w-0 rounded-2xl bg-[#1C1C1E] border border-white/[0.08] flex flex-col overflow-hidden">
         {/* Chart Toolbar */}
         <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 border-b border-white/[0.06]">
@@ -666,6 +732,20 @@ export function TerminalView({
             </button>
             <button
               type="button"
+              onClick={toggleChannel}
+              title="切换窄通道 / 平行趋势通道画线"
+              className={cn(
+                'flex h-8 items-center gap-1.5 rounded-[9px] px-2.5 text-[12px] font-medium border transition-colors',
+                showChannel
+                  ? 'bg-[#BF5AF2]/18 border-[#BF5AF2]/45 text-[#DA8FFF]'
+                  : 'bg-[#141416] border-white/[0.08] text-[rgba(235,235,245,0.58)] hover:text-white',
+              )}
+            >
+              <GitCommitHorizontal className="h-3.5 w-3.5" strokeWidth={1.7} />
+              <span>通道划线</span>
+            </button>
+            <button
+              type="button"
               onClick={() => void loadCandles()}
               disabled={loading}
               aria-label="刷新 K 线"
@@ -719,6 +799,11 @@ export function TerminalView({
                 <span className="h-2.5 w-3 rounded-[2px] bg-[#30D158]/25 border border-[#30D158]/50 ml-1" /> 支撑区
               </span>
             )}
+            {showChannel && chartData?.channel && (
+              <span className="rounded bg-[#BF5AF2]/15 border border-[#BF5AF2]/35 px-1.5 py-0.5 text-[10.5px] font-medium text-[#DA8FFF]">
+                {chartData.channel.label}
+              </span>
+            )}
             <span className="hidden sm:flex items-center gap-1.5">
               <span className="h-[2px] w-3 border-t border-dashed border-[#30D158]" /> Entry
             </span>
@@ -728,8 +813,8 @@ export function TerminalView({
           </div>
         </div>
 
-        {/* Lightweight Charts Canvas + Zone Hover Rationale Inspector */}
-        <div className="relative flex-1 min-h-[460px] lg:min-h-[580px] bg-[#09090B]">
+        {/* Lightweight Charts Canvas + Zone Hover Rationale Inspector (fixed viewport height) */}
+        <div className="relative h-[520px] xl:h-[calc(100vh-215px)] min-h-[480px] max-h-[680px] bg-[#09090B]">
           <div ref={containerRef} className="absolute inset-0 w-full h-full" />
 
           {showLiquidityZones && hoveredZone && (

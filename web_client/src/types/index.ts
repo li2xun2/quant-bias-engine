@@ -162,6 +162,17 @@ export interface MacroAnchors {
   '12h_log_macd'?: string;
 }
 
+export interface PriceChannel {
+  kind: string;
+  is_narrow: boolean;
+  width_pct: number;
+  r2: number;
+  label: string;
+  upper: LinePoint[];
+  mid: LinePoint[];
+  lower: LinePoint[];
+}
+
 export interface CandlesResponse {
   ok: boolean;
   pair: string;
@@ -173,6 +184,7 @@ export interface CandlesResponse {
   wave_targets?: WaveOverlayTargets | null;
   wave_projection?: WaveProjection | null;
   zones?: LiquidityZone[];
+  channel?: PriceChannel | null;
   macro_anchors?: MacroAnchors | null;
   open_trade: ChartOpenTrade | null;
   markers: ChartMarker[];

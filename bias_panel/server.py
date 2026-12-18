@@ -1090,6 +1090,74 @@ def _compute_liquidity_zones(raw, wave_pivots, pair: str):
     return zones
 
 
+def _compute_price_channel(raw, pair: str):
+    """Detect recent parallel / narrow price channel (OLS regression + 95th-pct envelope)."""
+    n = min(60, len(raw))
+    if n < 20:
+        return None
+    seg = raw[-n:]
+    xs = list(range(n))
+    ys = [b["c"] for b in seg]
+    x_mean = (n - 1) / 2.0
+    y_mean = sum(ys) / n
+    sxx = sum((x - x_mean) ** 2 for x in xs)
+    if sxx <= 1e-9 or y_mean <= 1e-9:
+        return None
+    sxy = sum((x - x_mean) * (y - y_mean) for x, y in zip(xs, ys))
+    slope = sxy / sxx
+    intercept = y_mean - slope * x_mean
+
+    preds = [intercept + slope * x for x in xs]
+    ss_res = sum((y - p) ** 2 for y, p in zip(ys, preds))
+    ss_tot = sum((y - y_mean) ** 2 for y in ys)
+    r2 = max(0.0, 1.0 - ss_res / ss_tot) if ss_tot > 1e-12 else 0.0
+
+    # Use 95th percentile of upper/lower wick deviations so a single outlier wick doesn't distort the channel
+    up_devs = sorted(b["h"] - p for b, p in zip(seg, preds))
+    dn_devs = sorted(p - b["l"] for b, p in zip(seg, preds))
+    idx95 = min(n - 1, max(0, int(round(0.95 * (n - 1)))))
+    up_off = max(0.0, up_devs[idx95])
+    dn_off = max(0.0, dn_devs[idx95])
+
+    mid_start, mid_end = preds[0], preds[-1]
+    width_pct = ((up_off + dn_off) / max(mid_end, 1e-9)) * 100.0
+    slope_total_pct = ((mid_end - mid_start) / max(mid_start, 1e-9)) * 100.0
+
+    narrow_thresh = 2.6 if pair.startswith(("XAU", "QQQ")) else 5.2
+    is_narrow = width_pct <= narrow_thresh
+
+    if abs(slope_total_pct) < (0.8 if pair.startswith(("XAU", "QQQ")) else 1.8):
+        kind = "flat_narrow" if is_narrow else "flat_wide"
+        name = "水平窄通道" if is_narrow else "横盘宽通道"
+    elif slope > 0:
+        kind = "up_narrow" if is_narrow else "up_wide"
+        name = "上升窄通道" if is_narrow else "上升通道"
+    else:
+        kind = "down_narrow" if is_narrow else "down_wide"
+        name = "下降窄通道" if is_narrow else "下降通道"
+
+    t0, t1 = int(seg[0]["t"]), int(seg[-1]["t"])
+    return {
+        "kind": kind,
+        "is_narrow": is_narrow,
+        "width_pct": round(width_pct, 2),
+        "r2": round(r2, 2),
+        "label": f"{name} · 宽{width_pct:.1f}%",
+        "upper": [
+            {"time": t0, "value": round(mid_start + up_off, 4)},
+            {"time": t1, "value": round(mid_end + up_off, 4)},
+        ],
+        "mid": [
+            {"time": t0, "value": round(mid_start, 4)},
+            {"time": t1, "value": round(mid_end, 4)},
+        ],
+        "lower": [
+            {"time": t0, "value": round(mid_start - dn_off, 4)},
+            {"time": t1, "value": round(mid_end - dn_off, 4)},
+        ],
+    }
+
+
 def get_pair_chart_data(pair: str, timeframe: str = "15m", limit: int = 320):
     tf = timeframe if timeframe in ("15m", "1h", "4h", "1d", "3d", "1w") else "15m"
     limit = max(60, min(500, int(limit)))
@@ -1116,6 +1184,7 @@ def get_pair_chart_data(pair: str, timeframe: str = "15m", limit: int = 320):
     ema52 = [{"time": raw[i]["t"], "value": round(e52[i], 4)} for i in range(len(raw))]
     wave_pivots, wave_targets, wave_projection = _compute_wave_overlay(raw, pair, tf)
     zones = _compute_liquidity_zones(raw, wave_pivots, pair)
+    channel = _compute_price_channel(raw, pair)
     macro_anchors = None
     try:
         ma = _analyze_pair_4h_12h(pair, force=False)
@@ -1188,6 +1257,7 @@ def get_pair_chart_data(pair: str, timeframe: str = "15m", limit: int = 320):
         "wave_targets": wave_targets,
         "wave_projection": wave_projection,
         "zones": zones,
+        "channel": channel,
         "macro_anchors": macro_anchors,
         "open_trade": open_trade,
         "markers": markers,
