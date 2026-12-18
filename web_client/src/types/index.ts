@@ -202,6 +202,7 @@ export interface AiBriefResponse {
   ok: boolean;
   model?: string;
   updated_at?: string;
+  elapsed_sec?: number;
   brief?: string;
   error?: string;
 }

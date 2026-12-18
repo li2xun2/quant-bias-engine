@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import ReactMarkdown from 'react-markdown';
 import {
   Bell,
@@ -101,6 +101,19 @@ export function CopilotAlertsView({
   };
 
   const cleanedMarkdown = aiBrief?.brief ? stripEmoji(aiBrief.brief) : '';
+  const [elapsedMs, setElapsedMs] = useState(0);
+
+  useEffect(() => {
+    if (!aiLoading) {
+      setElapsedMs(0);
+      return;
+    }
+    const t0 = Date.now();
+    const iv = window.setInterval(() => {
+      setElapsedMs(Date.now() - t0);
+    }, 100);
+    return () => window.clearInterval(iv);
+  }, [aiLoading]);
 
   return (
     <div className="grid grid-cols-1 xl:grid-cols-12 gap-5 items-start">
@@ -123,6 +136,7 @@ export function CopilotAlertsView({
                     <span className="inline-flex items-center gap-1">
                       <Clock className="h-3 w-3" strokeWidth={1.5} />
                       {aiBrief.updated_at}
+                      {typeof aiBrief.elapsed_sec === 'number' && ` (${aiBrief.elapsed_sec}s)`}
                     </span>
                   </>
                 )}
@@ -147,9 +161,16 @@ export function CopilotAlertsView({
 
         <div className="p-5 min-h-[380px]">
           {aiLoading && !cleanedMarkdown ? (
-            <div className="flex flex-col items-center justify-center py-20 gap-3 text-[rgba(235,235,245,0.52)]">
+            <div className="flex flex-col items-center justify-center py-20 gap-3 text-[rgba(235,235,245,0.58)]">
               <Loader2 className="h-6 w-6 animate-spin text-[#0A84FF]" strokeWidth={1.6} />
-              <span className="text-[13px]">正在拉取 4H / 12H / 1D 对数坐标遥测并生成研判...</span>
+              <span className="text-[13px]">
+                {elapsedMs < 2500
+                  ? '正在汇总 BTC/ETH/SOL/MSTR 多周期对数坐标遥测...'
+                  : '遥测已发送至本地 DeepSeek 网关，等待模型推理输出...'}
+              </span>
+              <span className="font-mono text-[11.5px] tabular-nums text-[#0A84FF]">
+                已耗时 {(elapsedMs / 1000).toFixed(1)}s
+              </span>
             </div>
           ) : cleanedMarkdown ? (
             <article className="copilot-markdown">

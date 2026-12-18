@@ -430,6 +430,10 @@ def _call_deepseek(messages):
     if AI_FALLBACK_MODEL and AI_FALLBACK_MODEL != AI_MODEL:
         models_to_try.append(AI_FALLBACK_MODEL)
 
+    # 若 AI 网关在本机/内网（如 host.docker.internal:3425），强制绕过系统代理直连，避免被 Clash 代理卡死超时
+    is_local_ai = any(h in AI_API_BASE for h in ("host.docker.internal", "127.0.0.1", "localhost"))
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({})) if is_local_ai else urllib.request.build_opener()
+
     last_err = None
     for model in models_to_try:
         try:
@@ -448,7 +452,7 @@ def _call_deepseek(messages):
                 },
                 method="POST",
             )
-            with urllib.request.urlopen(req, timeout=45) as resp:
+            with opener.open(req, timeout=28) as resp:
                 data = json.loads(resp.read().decode("utf-8"))
             content = data["choices"][0]["message"]["content"].strip()
             return model, content
@@ -498,14 +502,17 @@ def generate_ai_brief(force: bool = False):
     )
     user_prompt = f"当前 UTC 时间: {datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M')}\n实时多周期量化遥测 JSON:\n{json.dumps(telemetry, ensure_ascii=False)}"
 
+    t0 = time.time()
     model_used, brief = _call_deepseek([
         {"role": "system", "content": sys_prompt},
         {"role": "user", "content": user_prompt},
     ])
+    elapsed = round(time.time() - t0, 1)
     res = {
         "ok": True,
         "model": model_used,
         "updated_at": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC"),
+        "elapsed_sec": elapsed,
         "brief": brief,
     }
     AI_CACHE["ts"] = now
