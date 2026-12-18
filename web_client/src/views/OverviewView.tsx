@@ -1,7 +1,10 @@
+import { useEffect, useState } from 'react';
 import {
   ArrowUpRight,
   CandlestickChart,
+  Crosshair,
   Layers,
+  RefreshCw,
   ShieldAlert,
   ShieldCheck,
   TrendingDown,
@@ -10,11 +13,14 @@ import {
 } from 'lucide-react';
 import type {
   BiasConfigMap,
+  ConnectionSettings,
   HistoryResponse,
   LivePortfolioResponse,
   OpenTrade,
+  RankerResponse,
   ViewId,
 } from '@/types';
+import { fetchRanker } from '@/services/api';
 import {
   cn,
   formatEntryTag,
@@ -28,6 +34,7 @@ import { EquityCurveChart } from '@/components/EquityCurveChart';
 import { RiskBar } from '@/components/RiskBar';
 
 interface OverviewViewProps {
+  settings: ConnectionSettings;
   portfolio: LivePortfolioResponse | null;
   history: HistoryResponse | null;
   bias: BiasConfigMap;
@@ -37,6 +44,7 @@ interface OverviewViewProps {
 }
 
 export function OverviewView({
+  settings,
   portfolio,
   history,
   bias,
@@ -44,6 +52,24 @@ export function OverviewView({
   onSelectView,
   onRequestForceExit,
 }: OverviewViewProps) {
+  const [ranker, setRanker] = useState<RankerResponse | null>(null);
+  const [loadingRanker, setLoadingRanker] = useState(false);
+
+  const loadRanker = async (force = false) => {
+    setLoadingRanker(true);
+    try {
+      const data = await fetchRanker(settings, force);
+      if (data.ok) setRanker(data);
+    } catch {
+      // ignore transient error
+    } finally {
+      setLoadingRanker(false);
+    }
+  };
+
+  useEffect(() => {
+    void loadRanker(false);
+  }, [settings.apiBase, settings.token, settings.demoMode]);
   const equity = portfolio?.equity ?? 0;
   const startCap = portfolio?.starting_capital ?? 100;
   const realized = portfolio?.realized_profit ?? 0;
@@ -374,6 +400,121 @@ export function OverviewView({
                 </div>
               );
             })}
+          </div>
+        )}
+      </section>
+
+      {/* Optimal Short/Macro Risk-Reward Pair Ranker */}
+      <section className="rounded-2xl bg-[#1C1C1E] border border-white/[0.08] p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <Crosshair className="h-4 w-4 text-[#FFB340]" strokeWidth={1.7} />
+            <div>
+              <h3 className="text-[14px] font-semibold text-white">
+                最优性价比选币雷达（1D 压力墙 &amp; 12H 止损成本）
+              </h3>
+              <p className="text-[11.5px] text-[rgba(235,235,245,0.48)]">
+                横向对比各标的距 1D EMA20 与 12H EMA52 止损距离，点击行直接查看 K 线与流动性区
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => void loadRanker(true)}
+            disabled={loadingRanker}
+            className="inline-flex items-center gap-1.5 h-7 rounded-lg bg-[#141416] border border-white/[0.08] px-2.5 text-[11.5px] text-[rgba(235,235,245,0.72)] hover:text-white transition-colors"
+          >
+            <RefreshCw className={cn('h-3 w-3', loadingRanker && 'animate-spin text-[#0A84FF]')} strokeWidth={1.7} />
+            <span>刷新雷达</span>
+          </button>
+        </div>
+
+        {ranker && ranker.items.length > 0 ? (
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse font-mono text-[12px] tabular-nums">
+              <thead>
+                <tr className="border-b border-white/[0.07] text-[10.5px] font-sans text-[rgba(235,235,245,0.44)]">
+                  <th className="py-2 pr-3 font-medium">标的</th>
+                  <th className="py-2 px-3 font-medium">现价</th>
+                  <th className="py-2 px-3 font-medium">距 1D EMA20</th>
+                  <th className="py-2 px-3 font-medium">12H EMA52 止损距</th>
+                  <th className="py-2 px-3 font-medium">12H 零轴状态</th>
+                  <th className="py-2 px-3 font-medium">性价比分</th>
+                  <th className="py-2 pl-3 font-medium">研判建议</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-white/[0.05]">
+                {ranker.items.map((item, idx) => (
+                  <tr
+                    key={item.pair}
+                    onClick={() => onJumpToPair(item.pair)}
+                    className="cursor-pointer hover:bg-white/[0.03] transition-colors"
+                  >
+                    <td className="py-2.5 pr-3">
+                      <div className="flex items-center gap-2">
+                        {idx === 0 && item.short_score >= 75 && (
+                          <span className="h-1.5 w-1.5 rounded-full bg-[#FFB340]" />
+                        )}
+                        <span className="font-semibold text-white">{pairSymbol(item.pair)}</span>
+                        <span className="font-sans text-[11px] text-[rgba(235,235,245,0.42)]">
+                          {pairName(item.pair)}
+                        </span>
+                      </div>
+                    </td>
+                    <td className="py-2.5 px-3 text-white">{formatPrice(item.last)}</td>
+                    <td className="py-2.5 px-3">
+                      <span
+                        className={cn(
+                          item.dist_1d_pct >= 0 && item.dist_1d_pct <= 4
+                            ? 'text-[#FFB340] font-semibold'
+                            : 'text-[rgba(235,235,245,0.72)]',
+                        )}
+                      >
+                        {item.dist_1d_pct >= 0 ? '+' : ''}
+                        {item.dist_1d_pct.toFixed(2)}%
+                      </span>
+                    </td>
+                    <td className="py-2.5 px-3">
+                      <span
+                        className={cn(
+                          item.dist_12h_sl_pct > 0 && item.dist_12h_sl_pct <= 7.5
+                            ? 'text-[#5DE27B] font-semibold'
+                            : 'text-[rgba(235,235,245,0.68)]',
+                        )}
+                      >
+                        {formatPrice(item.ema52_12h)} ({item.dist_12h_sl_pct >= 0 ? '+' : ''}
+                        {item.dist_12h_sl_pct.toFixed(1)}%)
+                      </span>
+                    </td>
+                    <td className="py-2.5 px-3 font-sans text-[11.5px] text-[rgba(235,235,245,0.68)]">
+                      {item.zero_axis_status} ({item.dif_12h_pct >= 0 ? '+' : ''}
+                      {item.dif_12h_pct.toFixed(2)}%)
+                    </td>
+                    <td className="py-2.5 px-3">
+                      <span
+                        className={cn(
+                          'inline-block rounded-md px-1.5 py-0.5 text-[11px] font-semibold',
+                          item.short_score >= 80
+                            ? 'bg-[#FF9F0A]/20 text-[#FFB340]'
+                            : item.short_score >= 65
+                              ? 'bg-[#30D158]/15 text-[#5DE27B]'
+                              : 'bg-white/[0.06] text-[rgba(235,235,245,0.64)]',
+                        )}
+                      >
+                        {item.short_score}
+                      </span>
+                    </td>
+                    <td className="py-2.5 pl-3 font-sans text-[11.5px] text-[rgba(235,235,245,0.8)]">
+                      {item.verdict}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        ) : (
+          <div className="rounded-xl bg-[#141416] border border-white/[0.06] py-5 text-center text-[12px] text-[rgba(235,235,245,0.48)]">
+            {loadingRanker ? '正在拉取多标的 1D/12H 结构坐标...' : '暂无雷达数据，点击右上角刷新'}
           </div>
         )}
       </section>

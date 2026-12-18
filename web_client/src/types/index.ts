@@ -217,6 +217,25 @@ export interface PriceAlertRule {
   triggered_at?: string;
 }
 
+export interface RankerItem {
+  pair: string;
+  last: number;
+  ema20_1d: number;
+  dist_1d_pct: number;
+  ema52_12h: number;
+  dist_12h_sl_pct: number;
+  dif_12h_pct: number;
+  zero_axis_status: string;
+  short_score: number;
+  verdict: string;
+}
+
+export interface RankerResponse {
+  ok: boolean;
+  updated_at?: string;
+  items: RankerItem[];
+}
+
 export interface ConnectionSettings {
   apiBase: string;
   token: string;

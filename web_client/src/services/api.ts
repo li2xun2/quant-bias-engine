@@ -7,6 +7,7 @@ import type {
   LivePortfolioResponse,
   PairBiasConfig,
   PriceAlertRule,
+  RankerResponse,
   Timeframe,
   WavesMap,
 } from '@/types';
@@ -244,6 +245,21 @@ export async function forceExitTrade(
   const { data } = await requestJson<{ ok: boolean; error?: string }>(settings, '/api/forceexit', {
     method: 'POST',
     body: { tradeid: tradeId },
+    timeoutMs: 20000,
+  });
+  return data;
+}
+
+
+export async function fetchRanker(
+  settings: ConnectionSettings,
+  force = false,
+): Promise<RankerResponse> {
+  if (settings.demoMode) {
+    return { ok: true, items: [] };
+  }
+  const suffix = force ? '?force=1' : '';
+  const { data } = await requestJson<RankerResponse>(settings, `/api/ranker${suffix}`, {
     timeoutMs: 20000,
   });
   return data;

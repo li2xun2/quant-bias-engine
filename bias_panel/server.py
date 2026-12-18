@@ -330,6 +330,99 @@ def _analyze_pair_4h_12h(pair: str, force: bool = False):
     return dict(res)
 
 
+RANKER_CACHE = {"ts": 0.0, "data": None}
+RANKER_TTL = 300
+
+
+def get_pair_ranker(force: bool = False):
+    """横向对比各标的距 1D EMA20 压力墙与 12H EMA52 大周期止损距离，输出空头/多头最优性价比选币雷达。"""
+    now = time.time()
+    if (not force) and RANKER_CACHE["data"] and (now - RANKER_CACHE["ts"] < RANKER_TTL):
+        return RANKER_CACHE["data"]
+
+    pairs = ["BTC/USDT:USDT", "ETH/USDT:USDT", "SOL/USDT:USDT", "MSTR/USDT:USDT", "XAU/USDT:USDT"]
+
+    def _eval_one(p):
+        try:
+            ma = _analyze_pair_4h_12h(p, force=force)
+            if "error" in ma:
+                return None
+            k1d = _fetch_gate_klines(pair_to_gate_contract(p), "1d", limit=60)
+            c1d = [x["c"] for x in k1d]
+            log_1d = [math.log(max(v, 1e-9)) for v in c1d]
+            e20_1d = math.exp(_ema_list(log_1d, 20)[-1]) if len(log_1d) >= 20 else ma["last"]
+            last = float(ma["last"])
+            e52_12h = float(ma.get("12h_ema52") or last)
+            dif_12h = float(ma.get("12h_dif") or 0.0)
+
+            dist_1d = (e20_1d / last - 1.0) * 100.0  # >0 表示现价在 1D EMA20 下方，数字越小越贴近压力墙
+            dist_12h_sl = (e52_12h / last - 1.0) * 100.0  # >0 表示空单到 12H EMA52 的止损距离
+            dif_pct = (dif_12h / max(last, 1e-9)) * 100.0
+
+            # 计算空头撞墙性价比评分 (0~100)
+            score = 50
+            if last < e20_1d:
+                score += 18
+                # 越贴近 1D EMA20 压力墙（0% ~ 4%），止损越近、赔率越高
+                if 0.0 <= dist_1d <= 3.5:
+                    score += 22
+                elif dist_1d <= 7.0:
+                    score += 12
+                elif dist_1d > 12.0:
+                    score -= 10  # 半山腰追空扣分
+            else:
+                # 刚突破 1D EMA20 1.5% 内属于假突破狙击区，超过 3% 则偏多不建议盲空
+                if dist_1d >= -1.5:
+                    score += 15
+                else:
+                    score -= 25
+
+            # 12H EMA52 止损成本评估（越窄越划算）
+            if 0.5 <= dist_12h_sl <= 6.5:
+                score += 15
+            elif dist_12h_sl <= 10.5:
+                score += 6
+            elif dist_12h_sl > 14.0:
+                score -= 12
+
+            score = max(0, min(100, int(round(score))))
+            if score >= 80:
+                verdict = "最优狙击空（贴近1D墙 · 止损近）"
+            elif score >= 65:
+                verdict = "可做空（结构尚可）"
+            elif score >= 45:
+                verdict = "半山腰 / 止损偏宽"
+            else:
+                verdict = "偏多结构 / 暂不盲空"
+
+            return {
+                "pair": p,
+                "last": round(last, 4),
+                "ema20_1d": round(e20_1d, 4),
+                "dist_1d_pct": round(dist_1d, 2),
+                "ema52_12h": round(e52_12h, 4),
+                "dist_12h_sl_pct": round(dist_12h_sl, 2),
+                "dif_12h_pct": round(dif_pct, 2),
+                "zero_axis_status": ma.get("12h_zero_axis_status", "未知"),
+                "short_score": score,
+                "verdict": verdict,
+            }
+        except Exception:
+            return None
+
+    with ThreadPoolExecutor(max_workers=5) as ex:
+        rows = [r for r in ex.map(_eval_one, pairs) if r is not None]
+    rows.sort(key=lambda r: r["short_score"], reverse=True)
+    res = {
+        "ok": True,
+        "updated_at": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC"),
+        "items": rows,
+    }
+    RANKER_CACHE["ts"] = now
+    RANKER_CACHE["data"] = res
+    return res
+
+
 def _call_deepseek(messages):
     if not AI_API_KEY:
         raise RuntimeError("未配置 AI_API_KEY，请在 .env 中填入 Magpie/DeepSeek 密钥")
@@ -1288,6 +1381,11 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(401, {"error": "unauthorized"})
             force = "force=1" in (parsed.query or "")
             self._send(200, get_all_waves(force=force))
+        elif parsed.path == "/api/ranker":
+            if not self._auth():
+                return self._send(401, {"error": "unauthorized"})
+            force = "force=1" in (parsed.query or "")
+            self._send(200, get_pair_ranker(force=force))
         elif parsed.path == "/api/ai_brief":
             if not self._auth():
                 return self._send(401, {"error": "unauthorized"})

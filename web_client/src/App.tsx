@@ -331,6 +331,7 @@ export function App() {
           >
             {activeView === 'overview' && (
               <OverviewView
+                settings={settings}
                 portfolio={portfolio}
                 history={history}
                 bias={bias}
