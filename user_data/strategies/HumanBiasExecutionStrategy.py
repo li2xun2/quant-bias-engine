@@ -705,6 +705,23 @@ class HumanBiasExecutionStrategy(IStrategy):
                 allow_long = bias == "LONG"
                 allow_short = bias == "SHORT"
 
+            # 非对称跨资产宏观护栏：BTC 处于空头结构（高风险流动性退潮）时，
+            # 纳指 QQQ 在 AUTO 模式下禁止自动追多（自动转观望），防止与加密空单矛盾或遭遇共振补跌；
+            # 反之若 QQQ 本身转空，允许顺势共振做空。
+            if bias == "AUTO" and pair.startswith("QQQ/") and self.dp:
+                btc_df, _ = self.dp.get_analyzed_dataframe("BTC/USDT:USDT", self.timeframe)
+                if btc_df is not None and len(btc_df) > 0:
+                    b_last = btc_df.iloc[-1]
+                    btc_bear = (
+                        pd.notna(b_last.get("ema20_4h"))
+                        and pd.notna(b_last.get("ema52_4h"))
+                        and pd.notna(b_last.get("ema20_1d"))
+                        and float(b_last["ema20_4h"]) < float(b_last["ema52_4h"])
+                        and float(b_last["close"]) < float(b_last["ema20_1d"])
+                    )
+                    if btc_bear:
+                        allow_long = False
+
             # === V30 独立短线均值回归核（SCALP）：15m 2.5σ 极值插针反打回 15m Log-EMA20 ===
             if mode == "SCALP":
                 return self._scalp_entries(dataframe, allow_long, allow_short)
@@ -813,6 +830,8 @@ class HumanBiasExecutionStrategy(IStrategy):
                 conflict_bull = False
             elif bias == "NEUTRAL":
                 conflict_bear = False
+                conflict_bull = False
+            elif allow_long is False:
                 conflict_bull = False
             no_sig = (dataframe["enter_long"] != 1) & (dataframe["enter_short"] != 1)
             self._scalp_entries(dataframe, no_sig & conflict_bull, no_sig & conflict_bear)
