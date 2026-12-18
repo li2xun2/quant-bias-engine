@@ -916,8 +916,11 @@ def _compute_wave_overlay(raw, pair: str, tf: str):
                 fib_786 = round(p2["value"] - 0.786 * main_span, 4)
                 b_px = round(p3["value"] + 0.45 * leg_a_span, 4)
                 c_raw = b_px * (p3["value"] / max(p2["value"], 1e-9))
-                # Do not project c below P1 origin unless extreme; clamp gracefully above P1 + 5%
-                c_px = round(max(p1["value"] + 0.08 * main_span, c_raw), 4)
+                # Only clamp above p1 when p1 is actually below p3 (still inside main leg retracement)
+                if p1["value"] < p3["value"]:
+                    c_px = round(max(p1["value"] + 0.06 * main_span, min(c_raw, p3["value"] * 0.992)), 4)
+                else:
+                    c_px = round(c_raw, 4)
                 proj_dir = "DOWN"
             else:
                 # Down main leg (P1->P2), up counter leg a (P2->P3): project b pullback down, then c rally up
@@ -927,7 +930,10 @@ def _compute_wave_overlay(raw, pair: str, tf: str):
                 fib_786 = round(p2["value"] + 0.786 * main_span, 4)
                 b_px = round(p3["value"] - 0.45 * leg_a_span, 4)
                 c_raw = b_px * (p3["value"] / max(p2["value"], 1e-9))
-                c_px = round(min(p1["value"] - 0.08 * main_span, c_raw), 4)
+                if p1["value"] > p3["value"]:
+                    c_px = round(min(p1["value"] - 0.06 * main_span, max(c_raw, p3["value"] * 1.008)), 4)
+                else:
+                    c_px = round(c_raw, 4)
                 proj_dir = "UP"
 
             t_a = int(raw[-1]["t"]) if p3["time"] >= raw[-1]["t"] else int(p3["time"])
