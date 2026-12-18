@@ -143,6 +143,7 @@ export function TerminalView({
   const ema20SeriesRef = useRef<ISeriesApi<'Line'> | null>(null);
   const ema52SeriesRef = useRef<ISeriesApi<'Line'> | null>(null);
   const waveSeriesRef = useRef<ISeriesApi<'Line'> | null>(null);
+  const waveProjSeriesRef = useRef<ISeriesApi<'Line'> | null>(null);
   const zoneSeriesRef = useRef<ISeriesApi<'Baseline'>[]>([]);
   const priceLinesRef = useRef<IPriceLine[]>([]);
 
@@ -231,11 +232,21 @@ export function TerminalView({
       crosshairMarkerVisible: true,
     });
 
+    const waveProjLine = chart.addLineSeries({
+      color: '#64D2FF',
+      lineWidth: 2,
+      lineStyle: LineStyle.Dashed,
+      priceLineVisible: false,
+      lastValueVisible: false,
+      crosshairMarkerVisible: true,
+    });
+
     chartRef.current = chart;
     candleSeriesRef.current = candles;
     ema20SeriesRef.current = ema20;
     ema52SeriesRef.current = ema52;
     waveSeriesRef.current = waveLine;
+    waveProjSeriesRef.current = waveProjLine;
 
     const ro = new ResizeObserver(() => {
       if (el && chartRef.current) {
@@ -293,6 +304,7 @@ export function TerminalView({
       ema20SeriesRef.current = null;
       ema52SeriesRef.current = null;
       waveSeriesRef.current = null;
+      waveProjSeriesRef.current = null;
       zoneSeriesRef.current = [];
       priceLinesRef.current = [];
     };
@@ -304,8 +316,9 @@ export function TerminalView({
     const ema20Series = ema20SeriesRef.current;
     const ema52Series = ema52SeriesRef.current;
     const waveSeries = waveSeriesRef.current;
+    const waveProjSeries = waveProjSeriesRef.current;
     const chart = chartRef.current;
-    if (!candleSeries || !ema20Series || !ema52Series || !waveSeries || !chart || !chartData?.ok) return;
+    if (!candleSeries || !ema20Series || !ema52Series || !waveSeries || !waveProjSeries || !chart || !chartData?.ok) return;
 
     candleSeries.setData(
       chartData.candles.map((c) => ({
@@ -327,6 +340,21 @@ export function TerminalView({
     waveSeries.setData(
       wavePivots.map((p) => ({ time: p.time as UTCTimestamp, value: p.value })),
     );
+
+    const projPath = showWaveOverlay && chartData.wave_projection ? chartData.wave_projection.path : [];
+    waveProjSeries.setData(
+      projPath.map((p) => ({ time: p.time as UTCTimestamp, value: p.value })),
+    );
+    const projMarkers: SeriesMarker<Time>[] = projPath.slice(1).map((p, idx) => ({
+      time: p.time as UTCTimestamp,
+      position: idx === 0
+        ? (chartData.wave_projection?.dir === 'DOWN' ? 'aboveBar' : 'belowBar')
+        : (chartData.wave_projection?.dir === 'DOWN' ? 'belowBar' : 'aboveBar'),
+      color: '#64D2FF',
+      shape: 'circle',
+      text: p.label,
+    }));
+    waveProjSeries.setMarkers(projMarkers);
 
     const waveMarkers: SeriesMarker<Time>[] = wavePivots.map((p) => ({
       time: p.time as UTCTimestamp,
@@ -510,6 +538,34 @@ export function TerminalView({
       }
     }
 
+    if (showWaveOverlay && chartData.wave_projection) {
+      const wp = chartData.wave_projection;
+      if (wp.fib_618 > 0) {
+        priceLinesRef.current.push(
+          candleSeries.createPriceLine({
+            price: wp.fib_618,
+            color: 'rgba(100, 210, 255, 0.65)',
+            lineWidth: 1,
+            lineStyle: LineStyle.Dotted,
+            axisLabelVisible: true,
+            title: 'Fib 0.618 (三角/锯齿分叉)',
+          }),
+        );
+      }
+      if (wp.fib_786 > 0) {
+        priceLinesRef.current.push(
+          candleSeries.createPriceLine({
+            price: wp.fib_786,
+            color: 'rgba(191, 90, 242, 0.55)',
+            lineWidth: 1,
+            lineStyle: LineStyle.Dotted,
+            axisLabelVisible: true,
+            title: 'Fib 0.786 (平台深回撤)',
+          }),
+        );
+      }
+    }
+
     chart.timeScale().fitContent();
   }, [chartData, showWaveOverlay, showLiquidityZones]);
 
@@ -645,6 +701,16 @@ export function TerminalView({
             {showWaveOverlay && (
               <span className="flex items-center gap-1.5 text-[#FFB340]">
                 <span className="h-[2px] w-3 bg-[#FF9F0A]" /> 波浪趋势
+              </span>
+            )}
+            {showWaveOverlay && chartData?.wave_projection && (
+              <span className="hidden sm:flex items-center gap-1.5 text-[#64D2FF]">
+                <span className="h-[2px] w-3 border-t border-dashed border-[#64D2FF]" /> 未来a-b-c预演
+              </span>
+            )}
+            {showWaveOverlay && chartData?.wave_projection?.triangle_detected && (
+              <span className="rounded bg-[#FF9F0A]/18 border border-[#FF9F0A]/35 px-1.5 py-0.5 text-[10.5px] font-medium text-[#FFB340]">
+                收敛三角 · 变盘预警
               </span>
             )}
             {showLiquidityZones && (

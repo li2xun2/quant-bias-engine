@@ -117,6 +117,22 @@ export interface WaveOverlayTargets {
   invalid: number;
 }
 
+export interface WaveProjectionPoint {
+  time: number;
+  value: number;
+  label: string;
+}
+
+export interface WaveProjection {
+  dir: 'UP' | 'DOWN';
+  triangle_detected: boolean;
+  fib_382: number;
+  fib_500: number;
+  fib_618: number;
+  fib_786: number;
+  path: WaveProjectionPoint[];
+}
+
 export interface LiquidityZone {
   kind: 'support' | 'resistance';
   low: number;
@@ -155,6 +171,7 @@ export interface CandlesResponse {
   ema52: LinePoint[];
   wave_pivots?: WaveOverlayPoint[];
   wave_targets?: WaveOverlayTargets | null;
+  wave_projection?: WaveProjection | null;
   zones?: LiquidityZone[];
   macro_anchors?: MacroAnchors | null;
   open_trade: ChartOpenTrade | null;

@@ -810,7 +810,7 @@ def _aggregate_klines(raw, group_size: int):
 def _compute_wave_overlay(raw, pair: str, tf: str):
     """Compute non-repainting ZigZag wave trend pivots + log-scale targets for any timeframe."""
     if len(raw) < 12:
-        return [], None
+        return [], None, None
     base_pct = {
         "15m": 0.014,
         "1h": 0.025,
@@ -853,7 +853,7 @@ def _compute_wave_overlay(raw, pair: str, tf: str):
         pivots.append(("H" if direction == 1 else "L", last_idx, last_px))
 
     if len(pivots) < 2:
-        return [], None
+        return [], None, None
 
     # Deduplicate same-timestamp pivots just in case
     clean = []
@@ -888,7 +888,68 @@ def _compute_wave_overlay(raw, pair: str, tf: str):
                 "invalid": pC["value"],
             }
 
-    return clean, wave_targets
+    # Predictive a -> b -> c wave projection + Fib 0.618/0.786 split levels + Contracting Triangle check
+    wave_projection = None
+    if len(clean) >= 3 and len(raw) >= 10:
+        bar_sec = max(60, int(raw[-1]["t"] - raw[-2]["t"]))
+        # Detect contracting triangle on latest 4 pivots (lower highs + higher lows)
+        triangle_detected = False
+        if len(clean) >= 4:
+            p4 = clean[-4:]
+            hs = [x["value"] for x in p4 if x["kind"] == "H"]
+            ls = [x["value"] for x in p4 if x["kind"] == "L"]
+            if len(hs) >= 2 and len(ls) >= 2 and hs[-1] < hs[-2] and ls[-1] > ls[-2]:
+                triangle_detected = True
+
+        # Main impulse leg (P1 -> P2) and current counter leg a (P2 -> P3)
+        p1, p2, p3 = clean[-3], clean[-2], clean[-1]
+        is_up_main = p2["value"] > p1["value"]
+        main_span = abs(p2["value"] - p1["value"])
+        leg_a_span = abs(p3["value"] - p2["value"])
+
+        if main_span > 1e-9 and leg_a_span > 1e-9:
+            if is_up_main:
+                # Up main leg (P1->P2), down counter leg a (P2->P3): project b bounce up, then c drop down
+                fib_382 = round(p2["value"] - 0.382 * main_span, 4)
+                fib_500 = round(p2["value"] - 0.500 * main_span, 4)
+                fib_618 = round(p2["value"] - 0.618 * main_span, 4)
+                fib_786 = round(p2["value"] - 0.786 * main_span, 4)
+                b_px = round(p3["value"] + 0.45 * leg_a_span, 4)
+                c_raw = b_px * (p3["value"] / max(p2["value"], 1e-9))
+                # Do not project c below P1 origin unless extreme; clamp gracefully above P1 + 5%
+                c_px = round(max(p1["value"] + 0.08 * main_span, c_raw), 4)
+                proj_dir = "DOWN"
+            else:
+                # Down main leg (P1->P2), up counter leg a (P2->P3): project b pullback down, then c rally up
+                fib_382 = round(p2["value"] + 0.382 * main_span, 4)
+                fib_500 = round(p2["value"] + 0.500 * main_span, 4)
+                fib_618 = round(p2["value"] + 0.618 * main_span, 4)
+                fib_786 = round(p2["value"] + 0.786 * main_span, 4)
+                b_px = round(p3["value"] - 0.45 * leg_a_span, 4)
+                c_raw = b_px * (p3["value"] / max(p2["value"], 1e-9))
+                c_px = round(min(p1["value"] - 0.08 * main_span, c_raw), 4)
+                proj_dir = "UP"
+
+            t_a = int(raw[-1]["t"]) if p3["time"] >= raw[-1]["t"] else int(p3["time"])
+            step_bars = max(4, min(14, int(round(max(1, (p3["time"] - p2["time"]) / bar_sec) * 0.65))))
+            t_b = int(raw[-1]["t"]) + step_bars * bar_sec
+            t_c = t_b + int(round(step_bars * 1.4)) * bar_sec
+
+            wave_projection = {
+                "dir": proj_dir,
+                "triangle_detected": triangle_detected,
+                "fib_382": fib_382,
+                "fib_500": fib_500,
+                "fib_618": fib_618,
+                "fib_786": fib_786,
+                "path": [
+                    {"time": t_a, "value": p3["value"], "label": "当前a"},
+                    {"time": t_b, "value": b_px, "label": "预演b(弱反抽)"},
+                    {"time": t_c, "value": c_px, "label": "预演c(目标区)"},
+                ],
+            }
+
+    return clean, wave_targets, wave_projection
 
 
 def _compute_liquidity_zones(raw, wave_pivots, pair: str):
@@ -1047,7 +1108,7 @@ def get_pair_chart_data(pair: str, timeframe: str = "15m", limit: int = 320):
     ]
     ema20 = [{"time": raw[i]["t"], "value": round(e20[i], 4)} for i in range(len(raw))]
     ema52 = [{"time": raw[i]["t"], "value": round(e52[i], 4)} for i in range(len(raw))]
-    wave_pivots, wave_targets = _compute_wave_overlay(raw, pair, tf)
+    wave_pivots, wave_targets, wave_projection = _compute_wave_overlay(raw, pair, tf)
     zones = _compute_liquidity_zones(raw, wave_pivots, pair)
     macro_anchors = None
     try:
@@ -1119,6 +1180,7 @@ def get_pair_chart_data(pair: str, timeframe: str = "15m", limit: int = 320):
         "ema52": ema52,
         "wave_pivots": wave_pivots,
         "wave_targets": wave_targets,
+        "wave_projection": wave_projection,
         "zones": zones,
         "macro_anchors": macro_anchors,
         "open_trade": open_trade,
