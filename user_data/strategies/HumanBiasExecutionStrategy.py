@@ -742,22 +742,31 @@ class HumanBiasExecutionStrategy(IStrategy):
                 allow_long = bias == "LONG"
                 allow_short = bias == "SHORT"
 
-            # 非对称跨资产宏观护栏：BTC 处于空头结构（高风险流动性退潮）时，
-            # 纳指 QQQ 在 AUTO 模式下禁止自动追多（自动转观望），防止与加密空单矛盾或遭遇共振补跌；
-            # 反之若 QQQ 本身转空，允许顺势共振做空。
-            if bias == "AUTO" and pair.startswith("QQQ/") and self.dp:
+            # 非对称跨资产宏观护栏 + V46 加密龙头 BTC 方向一致性护栏：
+            # 1) QQQ：BTC 空头格局下，QQQ 在 AUTO 模式下禁止自动追多（自动转观望）；
+            # 2) ETH/SOL/MSTR：作为加密小弟，AUTO 模式下禁止逆龙头 BTC 大势或逆 BTC 现有持仓反向开单！
+            if bias == "AUTO" and pair.startswith(("QQQ/", "ETH/", "SOL/", "MSTR/")) and self.dp:
                 btc_df, _ = self.dp.get_analyzed_dataframe("BTC/USDT:USDT", self.timeframe)
+                btc_bear = False
+                btc_bull = False
                 if btc_df is not None and len(btc_df) > 0:
                     b_last = btc_df.iloc[-1]
-                    btc_bear = (
-                        pd.notna(b_last.get("ema20_4h"))
-                        and pd.notna(b_last.get("ema52_4h"))
-                        and pd.notna(b_last.get("ema20_1d"))
-                        and float(b_last["ema20_4h"]) < float(b_last["ema52_4h"])
-                        and float(b_last["close"]) < float(b_last["ema20_1d"])
-                    )
-                    if btc_bear:
-                        allow_long = False
+                    if pd.notna(b_last.get("ema20_4h")) and pd.notna(b_last.get("ema52_4h")) and pd.notna(b_last.get("ema20_1d")):
+                        b_close = float(b_last["close"])
+                        b_e20_4h = float(b_last["ema20_4h"])
+                        b_e52_4h = float(b_last["ema52_4h"])
+                        b_e20_1d = float(b_last["ema20_1d"])
+                        btc_bear = (b_e20_4h < b_e52_4h) and (b_close < b_e20_1d)
+                        btc_bull = (b_e20_4h > b_e52_4h) and (b_close > b_e20_1d * 1.010)
+                if self._btc_same_dir_open(is_short=True):
+                    btc_bear = True
+                if self._btc_same_dir_open(is_short=False):
+                    btc_bull = True
+
+                if btc_bear:
+                    allow_long = False
+                if (not pair.startswith("QQQ/")) and btc_bull:
+                    allow_short = False
 
             # === V30 独立短线均值回归核（SCALP）：15m 2.5σ 极值插针反打回 15m Log-EMA20 ===
             if mode == "SCALP":
@@ -868,8 +877,10 @@ class HumanBiasExecutionStrategy(IStrategy):
             elif bias == "NEUTRAL":
                 conflict_bear = False
                 conflict_bull = False
-            elif allow_long is False:
+            if allow_long is False:
                 conflict_bull = False
+            if allow_short is False:
+                conflict_bear = False
             no_sig = (dataframe["enter_long"] != 1) & (dataframe["enter_short"] != 1)
             self._scalp_entries(dataframe, no_sig & conflict_bull, no_sig & conflict_bear)
 

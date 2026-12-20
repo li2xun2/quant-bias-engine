@@ -1582,7 +1582,7 @@ class Handler(BaseHTTPRequestHandler):
             if not tid:
                 return self._send(400, {"error": "missing tradeid"})
             try:
-                res = _ft_request("forceexit", method="POST", payload={"tradeid": int(tid), "ordertype": "market"}, timeout=15)
+                res = _ft_request("forceexit", method="POST", payload={"tradeid": str(tid), "ordertype": "market"}, timeout=15)
                 return self._send(200, {"ok": True, "result": res})
             except Exception as e:
                 return self._send(500, {"ok": False, "error": str(e)})
