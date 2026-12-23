@@ -402,6 +402,41 @@ class HumanBiasExecutionStrategy(IStrategy):
         side: str,
         **kwargs,
     ) -> bool:
+        # V47b: 实盘人机协同防原位重开冷却锁
+        # 若该币种刚被用户在 Gate App 或面板手动平仓/止盈（manual_gate_app_sync / force_exit），
+        # 同方向强制冷却 2 小时，必须等待新结构/新反抽后再按逻辑进场（反方向不限制）。
+        if not self._is_backtest():
+            try:
+                closed = Trade.get_trades_proxy(pair=pair, is_open=False)
+                if closed:
+                    last_tr = max(closed, key=lambda x: x.id)
+                    reason = str(last_tr.exit_reason or "").lower()
+                    same_dir = bool(last_tr.is_short) == (str(side).lower() == "short")
+                    if (
+                        reason in ("manual_gate_app_sync", "force_exit")
+                        and same_dir
+                        and last_tr.close_date_utc is not None
+                    ):
+                        close_utc = (
+                            last_tr.close_date_utc
+                            if last_tr.close_date_utc.tzinfo
+                            else last_tr.close_date_utc.replace(tzinfo=timezone.utc)
+                        )
+                        now_utc = (
+                            current_time
+                            if current_time.tzinfo
+                            else current_time.replace(tzinfo=timezone.utc)
+                        )
+                        elapsed = now_utc - close_utc
+                        if timedelta(0) <= elapsed < timedelta(hours=2):
+                            remain_min = int((timedelta(hours=2) - elapsed).total_seconds() // 60)
+                            logger.info(
+                                f"[V47b-Cooldown] {pair} ({side}) 刚手动平仓，同向冷却剩余 {remain_min}m，暂不原位重开"
+                            )
+                            return False
+            except Exception as e:
+                logger.warning(f"[V47b-Cooldown] check skipped for {pair}: {e}")
+
         equity = self._get_account_equity()
         new_layers = (amount * rate) / equity
         used_layers = self._get_portfolio_used_layers()
