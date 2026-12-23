@@ -1,6 +1,8 @@
 import json
+import logging
 import os
-from datetime import datetime, timedelta
+import time as _time
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Dict, Optional
 
@@ -17,7 +19,10 @@ except Exception:
 from freqtrade.persistence import Trade
 from freqtrade.strategy import IStrategy, informative
 
+logger = logging.getLogger(__name__)
+
 BIAS_FILE = Path("/freqtrade/user_data/bias.json")
+SYNC_LOG_FILE = Path("/freqtrade/user_data/sync_events.json")
 ML_MODEL_FILE = Path("/freqtrade/user_data/models/meta_rf_v33b.joblib")
 
 
@@ -82,6 +87,236 @@ class HumanBiasExecutionStrategy(IStrategy):
     _ml_mtime: float = 0.0
     _btc_sl_long_ts: Optional[datetime] = None
     _btc_sl_short_ts: Optional[datetime] = None
+    _sync_ex: Any = None
+    _sync_last_ts: float = 0.0
+    _missing_pos_strikes: Dict[int, int] = {}
+
+    def _get_sync_exchange(self):
+        """V47: 实盘专用懒加载 Gate CCXT 客户端（回测/模拟盘永不初始化）。"""
+        if self._sync_ex is not None:
+            return self._sync_ex
+        import ccxt
+
+        ex_cfg = (self.config or {}).get("exchange", {})
+        api_key = os.environ.get("FREQTRADE__EXCHANGE__KEY") or ex_cfg.get("key") or ""
+        secret = os.environ.get("FREQTRADE__EXCHANGE__SECRET") or ex_cfg.get("secret") or ""
+        if not api_key or not secret:
+            return None
+        self._sync_ex = ccxt.gate(
+            {
+                "apiKey": api_key,
+                "secret": secret,
+                "enableRateLimit": True,
+                "timeout": 15000,
+                "options": {"defaultType": "swap", "fetchMarkets": ["swap"]},
+            }
+        )
+        return self._sync_ex
+
+    def _append_sync_event(self, level: str, title: str, detail: str) -> None:
+        try:
+            items = []
+            if SYNC_LOG_FILE.exists():
+                raw = json.loads(SYNC_LOG_FILE.read_text(encoding="utf-8"))
+                if isinstance(raw, list):
+                    items = raw
+            items.insert(
+                0,
+                {
+                    "ts": datetime.now(timezone.utc).isoformat(),
+                    "level": level,
+                    "title": title,
+                    "detail": detail,
+                },
+            )
+            SYNC_LOG_FILE.write_text(json.dumps(items[:80], ensure_ascii=False, indent=2), encoding="utf-8")
+        except Exception:
+            pass
+
+    def bot_loop_start(self, current_time: datetime, **kwargs) -> None:
+        """
+        V47 实盘双自愈守护（每 60 秒执行一次，回测与 dry_run 完全跳过）：
+        1) 自动清理 Gate 交易所 `auto_cancelled` 幽灵止损单，防止 Freqtrade 陷入 AUTO_ORDER_NOT_FOUND 死循环；
+        2) 自动检测用户在 Gate App 手动平仓/止盈/止损（连续 2 次=120s 确认交易所 0 持仓防抖）：
+           自动撤销残留止损触发单 -> 拉取真实成交均价精准结单（manual_gate_app_sync）-> 刷新钱包余额 -> 立即释放槽位恢复原策略运行。
+        """
+        if self._is_backtest() or bool((self.config or {}).get("dry_run", False)):
+            return
+        now_mono = _time.monotonic()
+        if now_mono - self._sync_last_ts < 60.0:
+            return
+        self._sync_last_ts = now_mono
+
+        try:
+            open_trades = Trade.get_open_trades()
+        except Exception:
+            return
+        if not open_trades:
+            self._missing_pos_strikes.clear()
+            return
+
+        # 1) 自愈 Gate `auto_cancelled` 幽灵止损单
+        healed = 0
+        try:
+            for t in open_trades:
+                for o in list(t.orders or []):
+                    if o.ft_is_open and str(o.status or "").lower() == "auto_cancelled":
+                        o.status = "canceled"
+                        o.ft_is_open = False
+                        healed += 1
+                        logger.warning(
+                            f"[V47-SelfHeal] Cleared Gate auto_cancelled ghost order "
+                            f"{o.order_id} for Trade #{t.id} ({t.pair})"
+                        )
+            if healed:
+                Trade.commit()
+        except Exception as e:
+            logger.warning(f"[V47-SelfHeal] Ghost order cleanup skipped: {e}")
+
+        # 2) 检测交易所外部手动平仓（需连续 2 次确认 0 持仓，彻底杜绝网络抖动误判）
+        try:
+            ex = self._get_sync_exchange()
+            if ex is None:
+                return
+            positions = ex.fetch_positions()
+            if not isinstance(positions, list):
+                return
+        except Exception as e:
+            logger.warning(f"[V47-Sync] fetch_positions failed (skipping strike): {e}")
+            return
+
+        live_pos_keys = set()
+        for p in positions:
+            try:
+                contracts = abs(float(p.get("contracts") or 0.0))
+                if contracts > 0:
+                    side_str = str(p.get("side") or "").lower()
+                    live_pos_keys.add((str(p.get("symbol") or ""), side_str))
+            except Exception:
+                continue
+
+        now_utc = datetime.now(timezone.utc)
+        closed_any = False
+        active_ids = {t.id for t in open_trades}
+        for tid in list(self._missing_pos_strikes.keys()):
+            if tid not in active_ids:
+                self._missing_pos_strikes.pop(tid, None)
+
+        for t in open_trades:
+            try:
+                if t.open_date_utc is None:
+                    continue
+                open_utc = t.open_date_utc if t.open_date_utc.tzinfo else t.open_date_utc.replace(tzinfo=timezone.utc)
+                if (now_utc - open_utc).total_seconds() < 90.0:
+                    continue
+                # 若仍有未成交入场挂单，跳过
+                has_open_entry = any(
+                    o.ft_is_open and o.ft_order_side == t.entry_side for o in (t.orders or [])
+                )
+                if has_open_entry:
+                    continue
+
+                expected_side = "short" if t.is_short else "long"
+                if (t.pair, expected_side) in live_pos_keys:
+                    self._missing_pos_strikes.pop(t.id, None)
+                    continue
+
+                strikes = self._missing_pos_strikes.get(t.id, 0) + 1
+                self._missing_pos_strikes[t.id] = strikes
+                logger.info(
+                    f"[V47-Sync] Trade #{t.id} ({t.pair} {expected_side}) absent on Gate "
+                    f"(strike {strikes}/2)"
+                )
+                if strikes < 2:
+                    continue
+
+                # 连续 2 次确认已在交易所平仓 -> 撤销残留止损触发单
+                try:
+                    for trig in ex.fetch_open_orders(t.pair, params={"trigger": True}):
+                        try:
+                            ex.cancel_order(trig["id"], t.pair, params={"trigger": True})
+                        except Exception:
+                            pass
+                    for oo in ex.fetch_open_orders(t.pair):
+                        try:
+                            ex.cancel_order(oo["id"], t.pair)
+                        except Exception:
+                            pass
+                except Exception as e:
+                    logger.warning(f"[V47-Sync] Orphan order cancel warning for {t.pair}: {e}")
+
+                # 拉取真实外部平仓成交均价与时间
+                close_rate = None
+                close_dt = now_utc.replace(tzinfo=None)
+                try:
+                    since_ms = int(open_utc.timestamp() * 1000)
+                    my_trades = ex.fetch_my_trades(t.pair, since=since_ms, limit=30)
+                    exit_side = "buy" if t.is_short else "sell"
+                    exit_fills = [
+                        mt
+                        for mt in my_trades
+                        if str(mt.get("side") or "").lower() == exit_side
+                        and float(mt.get("amount") or 0) > 0
+                        and float(mt.get("price") or 0) > 0
+                    ]
+                    if exit_fills:
+                        # 取最近一次集中平仓（最后成交前 5 分钟内的同向平仓成交）
+                        last_ts = max(int(mt.get("timestamp") or 0) for mt in exit_fills)
+                        recent_fills = [
+                            mt for mt in exit_fills if last_ts - int(mt.get("timestamp") or 0) <= 300_000
+                        ]
+                        tot_amt = sum(float(mt["amount"]) for mt in recent_fills)
+                        if tot_amt > 0:
+                            close_rate = (
+                                sum(float(mt["amount"]) * float(mt["price"]) for mt in recent_fills) / tot_amt
+                            )
+                        if last_ts > 0:
+                            close_dt = datetime.fromtimestamp(last_ts / 1000.0, tz=timezone.utc).replace(tzinfo=None)
+                except Exception as e:
+                    logger.warning(f"[V47-Sync] fetch_my_trades fallback for {t.pair}: {e}")
+
+                if close_rate is None or close_rate <= 0:
+                    try:
+                        ticker = ex.fetch_ticker(t.pair)
+                        close_rate = float(ticker.get("last") or t.open_rate)
+                    except Exception:
+                        close_rate = float(t.open_rate)
+
+                # 关闭残留 DB 订单并精准结单
+                for o in list(t.orders or []):
+                    if o.ft_is_open:
+                        o.status = "canceled"
+                        o.ft_is_open = False
+
+                prof = t.calculate_profit(close_rate)
+                t.close_rate = float(close_rate)
+                t.close_date = close_dt
+                t.is_open = False
+                t.exit_reason = "manual_gate_app_sync"
+                t.exit_order_status = "closed"
+                t.close_profit = float(prof.total_profit_ratio)
+                t.close_profit_abs = float(prof.total_profit)
+                t.realized_profit = float(prof.total_profit)
+                self._missing_pos_strikes.pop(t.id, None)
+                closed_any = True
+
+                rate_str = f"{close_rate:.2f}" if close_rate >= 10 else f"{close_rate:.4f}"
+                msg = (
+                    f"Trade #{t.id} {t.pair} ({'空' if t.is_short else '多'}) 已在 Gate 手动平仓 "
+                    f"@ {rate_str}，自动结单 PnL={prof.total_profit:+.2f} USDT，槽位已释放"
+                )
+                logger.warning(f"[V47-Sync] {msg}")
+                self._append_sync_event("info", f"自动同步外部平仓 · {t.pair.split('/')[0]}", msg)
+            except Exception as e:
+                logger.warning(f"[V47-Sync] Reconcile error on Trade #{t.id}: {e}")
+
+        if closed_any:
+            try:
+                Trade.commit()
+                if self.wallets:
+                    self.wallets.update()
+            except Exception as e:
+                logger.warning(f"[V47-Sync] Commit/wallet update warning: {e}")
 
     def _load_bias_map(self) -> Dict[str, Any]:
         if not BIAS_FILE.exists():
