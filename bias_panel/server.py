@@ -1379,12 +1379,20 @@ def get_live_portfolio():
         out["open_trades"] = open_trades
 
         unreal = sum(float(t.get("profit_abs") or 0.0) for t in open_trades)
-        equity = float(bal.get("total") or 0.0)
         starting_cap = float(bal.get("starting_capital") or prof.get("starting_balance") or 100.0)
         realized = float(prof.get("profit_closed_coin") or 0.0)
+        wallet_total = float(bal.get("total") or 0.0)
+        bot_total = float(bal.get("total_bot") or 0.0)
+        # 若配置了 available_capital 硬锁，优先使用机器人托管净值（total_bot / starting_cap + realized + unreal），
+        # 绝不把账户里人工额外存入的闲置 USDT 混入机器人净值与层数计算。
+        if bot_total > 0 and (wallet_total - bot_total) > 5.0:
+            equity = starting_cap + realized + unreal
+        else:
+            equity = bot_total if bot_total > 0 else wallet_total
 
         nom_total = sum(float(t.get("stake_amount") or 0.0) * float(t.get("leverage") or 10.0) for t in open_trades)
         out["equity"] = round(equity, 4)
+        out["wallet_total"] = round(wallet_total, 4)
         out["starting_capital"] = round(starting_cap, 4)
         out["realized_profit"] = round(realized, 4)
         out["unrealized_profit"] = round(unreal, 4)
