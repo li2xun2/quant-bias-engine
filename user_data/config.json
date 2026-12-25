@@ -52,14 +52,14 @@
     "secret": "",
     "ccxt_config": {
       "enableRateLimit": true,
-      "timeout": 30000,
+      "timeout": 90000,
       "options": {
         "fetchMarkets": ["swap"]
       }
     },
     "ccxt_async_config": {
       "enableRateLimit": true,
-      "timeout": 30000,
+      "timeout": 90000,
       "aiohttp_trust_env": true,
       "options": {
         "fetchMarkets": ["swap"]
