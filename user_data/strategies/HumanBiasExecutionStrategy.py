@@ -1082,29 +1082,31 @@ class HumanBiasExecutionStrategy(IStrategy):
                 elif bias == "SHORT":
                     dist_to_short_sl = (float(manual_sl) - dataframe["close"]) / dataframe["close"]
 
-        # === 引擎 2：全天候空仓横盘箱体（0.3 层小仓；美股标的 MSTR/QQQ 易跳空，且 NEUTRAL 观望时严格停手不开） ===
+        # === 引擎 2：全天候空仓横盘箱体（0.3 层小仓；美股标的 MSTR/QQQ 易跳空，且严格遵循人工方向：NEUTRAL 停手、LONG 不空、SHORT 不多） ===
         if (not is_us_equity) and bias != "NEUTRAL":
-            dataframe.loc[
-                (
-                    dataframe["is_valid_box"]
-                    & (dataframe["high"] >= dataframe["range_high"] * 0.999)
-                    & (dataframe["close"] < dataframe["open"])
-                    & (dataframe["rsi"] > 58)
-                    & (dataframe["volume"] > 0)
-                ),
-                ["enter_short", "enter_tag"],
-            ] = (1, "range_box_short")
+            if bias in ("AUTO", "SHORT"):
+                dataframe.loc[
+                    (
+                        dataframe["is_valid_box"]
+                        & (dataframe["high"] >= dataframe["range_high"] * 0.999)
+                        & (dataframe["close"] < dataframe["open"])
+                        & (dataframe["rsi"] > 58)
+                        & (dataframe["volume"] > 0)
+                    ),
+                    ["enter_short", "enter_tag"],
+                ] = (1, "range_box_short")
 
-            dataframe.loc[
-                (
-                    dataframe["is_valid_box"]
-                    & (dataframe["low"] <= dataframe["range_low"] * 1.001)
-                    & (dataframe["close"] > dataframe["open"])
-                    & (dataframe["rsi"] < 42)
-                    & (dataframe["volume"] > 0)
-                ),
-                ["enter_long", "enter_tag"],
-            ] = (1, "range_box_long")
+            if bias in ("AUTO", "LONG"):
+                dataframe.loc[
+                    (
+                        dataframe["is_valid_box"]
+                        & (dataframe["low"] <= dataframe["range_low"] * 1.001)
+                        & (dataframe["close"] > dataframe["open"])
+                        & (dataframe["rsi"] < 42)
+                        & (dataframe["volume"] > 0)
+                    ),
+                    ["enter_long", "enter_tag"],
+                ] = (1, "range_box_long")
 
         # === 引擎 1：全天候主趋势模块（优先级高于横盘单） ===
         # 通道 B：防踏空先遣小仓
@@ -1485,10 +1487,10 @@ class HumanBiasExecutionStrategy(IStrategy):
         if trade.enter_tag and trade.enter_tag.startswith("scalp_mr_"):
             return -(0.025 * lev)
 
-        # === V41c 加密跟随 BTC 龙头止损保护（仅作用于 ETH/SOL/MSTR，绝不动 XAU/QQQ） ===
-        # 当 BTC 当前持有同向仓位护航且本单尚未进入保本区间时，放宽自身紧止损至 -10% 极端防黑天鹅底线，
-        # 避免山寨假插针提前扫损，真实风控由 BTC 止损触发 V39b 统一联动平仓；BTC 空仓时仍守自身 4H 止损。
-        if pair.startswith(("ETH/", "SOL/", "MSTR/")):
+        manual_sl = None if self._is_backtest() else self._get_pair_config(pair).get("manual_sl")
+
+        # === V41c 加密跟随 BTC 龙头止损保护（仅作用于 ETH/SOL/MSTR，绝不动 XAU/QQQ；人工指定 manual_sl 时优先守 manual_sl） ===
+        if pair.startswith(("ETH/", "SOL/", "MSTR/")) and manual_sl is None:
             be_thresh = 0.035 if trade.is_short else 0.020
             if price_move < be_thresh and self._btc_same_dir_open(bool(trade.is_short)):
                 return -(0.100 * lev)
@@ -1502,8 +1504,17 @@ class HumanBiasExecutionStrategy(IStrategy):
             if len(df) > 0:
                 last = df.iloc[-1]
 
-        # === 分支 1：空头引擎（V15d 保持 100% 不动） ===
+        # === 分支 1：空头引擎（支持实盘 manual_sl 优先覆盖，其余保持 V15d 不动） ===
         if trade.is_short:
+            if manual_sl is not None and manual_sl > current_rate:
+                stop_dist_price = min(0.082, (manual_sl - current_rate) / current_rate)
+                if price_move >= 0.020:
+                    breakeven_dist = max(0.002, price_move - 0.002)
+                    stop_dist_price = min(stop_dist_price, breakeven_dist)
+                if price_move >= 0.035:
+                    stop_dist_price = min(stop_dist_price, 0.015)
+                return -(max(0.002, stop_dist_price) * lev)
+
             if last is not None:
                 struct_sl = float(last["struct_sl_short"])
                 if struct_sl > current_rate:
@@ -1521,7 +1532,6 @@ class HumanBiasExecutionStrategy(IStrategy):
             return -(max(0.002, stop_dist_price) * lev)
 
         # === 分支 2：多头双态自适应引擎（V23：自动识别“真牛市主多” vs “熊市一步三回头反弹多”） ===
-        manual_sl = None if self._is_backtest() else self._get_pair_config(pair).get("manual_sl")
         ema20_1d = last.get("ema20_1d") if last is not None else None
         is_bull_regime = pd.notna(ema20_1d) and (current_rate >= float(ema20_1d) * 1.010)
 
