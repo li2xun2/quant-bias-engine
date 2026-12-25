@@ -535,6 +535,10 @@ class HumanBiasExecutionStrategy(IStrategy):
                 # V43a：1D 压力/支撑墙性价比倾斜（贴近 1D Log-EMA20 [-3.5%, +1.5%] 撞墙狙击区 1.20x，远离 >12% 追单缩仓 0.80x）
                 desired_layers *= self._get_wall_proximity_scale(pair, side, current_time)
 
+        if not self._is_backtest():
+            pair_max_layers = self._get_pair_config(pair)["max_layers"]
+            desired_layers = min(desired_layers, pair_max_layers)
+
         remaining_layers = max(0.0, self._get_global_max_layers() - self._get_portfolio_used_layers())
         layers = min(desired_layers, remaining_layers)
         if layers < 0.15:
@@ -1044,6 +1048,13 @@ class HumanBiasExecutionStrategy(IStrategy):
 
         dist_to_long_sl = (dataframe["close"] - dataframe["struct_sl_long"]) / dataframe["close"]
         dist_to_short_sl = (dataframe["struct_sl_short"] - dataframe["close"]) / dataframe["close"]
+        if not self._is_backtest():
+            manual_sl = pair_cfg.get("manual_sl")
+            if manual_sl is not None and manual_sl > 0:
+                if bias == "LONG":
+                    dist_to_long_sl = (dataframe["close"] - float(manual_sl)) / dataframe["close"]
+                elif bias == "SHORT":
+                    dist_to_short_sl = (float(manual_sl) - dataframe["close"]) / dataframe["close"]
 
         # === 引擎 2：全天候空仓横盘箱体（0.3 层小仓；美股标的 MSTR/QQQ 易跳空，且 NEUTRAL 观望时严格停手不开） ===
         if (not is_us_equity) and bias != "NEUTRAL":
