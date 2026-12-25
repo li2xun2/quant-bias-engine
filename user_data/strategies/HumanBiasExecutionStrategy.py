@@ -353,6 +353,11 @@ class HumanBiasExecutionStrategy(IStrategy):
             manual_tp = float(manual_tp) if manual_tp is not None and float(manual_tp) > 0 else None
         except Exception:
             manual_tp = None
+        fixed_notional = cfg.get("fixed_notional_usdt")
+        try:
+            fixed_notional = float(fixed_notional) if fixed_notional is not None and float(fixed_notional) > 0 else None
+        except Exception:
+            fixed_notional = None
         return {
             "bias": str(cfg.get("bias", "NEUTRAL")).upper(),
             "mode": mode,
@@ -362,6 +367,8 @@ class HumanBiasExecutionStrategy(IStrategy):
             "manual_sl": manual_sl,
             "manual_tp": manual_tp,
             "tp_auto_neutral": bool(cfg.get("tp_auto_neutral", True)),
+            "fixed_layers": bool(cfg.get("fixed_layers", False)),
+            "fixed_notional_usdt": fixed_notional,
         }
 
     def _is_backtest(self) -> bool:
@@ -510,10 +517,22 @@ class HumanBiasExecutionStrategy(IStrategy):
             return min(stake, max_stake)
 
         is_mstr = pair.startswith("MSTR")
+        pair_cfg = {} if self._is_backtest() else self._get_pair_config(pair)
         if self._is_backtest():
             base_layers = 0.5 if is_mstr else 1.0
         else:
-            base_layers = self._get_pair_config(pair)["initial_layers"]
+            # V48b 实盘人工指定固定名义仓位（如首仓 300U 名义）：跳过全部防御缩仓连乘，严格按设定金额实打实下单
+            fixed_notional = pair_cfg.get("fixed_notional_usdt")
+            if (
+                fixed_notional is not None
+                and fixed_notional > 0
+                and not (entry_tag and entry_tag.startswith(("range_box_", "scalp_mr_")))
+            ):
+                stake = float(fixed_notional) / max(float(leverage or 10.0), 1.0)
+                if min_stake:
+                    stake = max(stake, min_stake)
+                return min(stake, max_stake)
+            base_layers = pair_cfg["initial_layers"]
 
         if entry_tag and entry_tag.startswith("range_box_"):
             # 全天候箱体横盘单：固定 0.3 层小仓位
@@ -522,13 +541,13 @@ class HumanBiasExecutionStrategy(IStrategy):
             # V30 短线均值回归（SCALP）引擎：固定轻仓（常规 0.5 层，高 Beta MSTR 0.3 层）
             desired_layers = 0.3 if is_mstr else min(base_layers, 0.5)
         elif entry_tag and entry_tag.startswith("scout_"):
-            # 防踏空破位先遣单：常规 0.5 层，高 Beta 标的(MSTR)降为 0.3 层
-            desired_layers = 0.3 if is_mstr else 0.5
+            # 防踏空破位先遣单：常规 0.5 层，高 Beta 标的(MSTR)降为 0.3 层（fixed_layers 开启时按设定满额）
+            desired_layers = base_layers if pair_cfg.get("fixed_layers") else (0.3 if is_mstr else 0.5)
         else:
             desired_layers = base_layers
 
-        # V11：对 BTC/ETH 主趋势单应用 ETH/BTC 相对强弱动态配权
-        if not (entry_tag and entry_tag.startswith("range_box_")):
+        # V11~V43a 防御缩仓与动态配权（fixed_layers=True 时跳过连乘打折，按人工设定层数实打实执行）
+        if (not pair_cfg.get("fixed_layers")) and not (entry_tag and entry_tag.startswith("range_box_")):
             desired_layers *= self._get_eth_btc_tilt(pair, side, current_time)
             # V15d：带 1.5x 死区的极端波动风暴熔断缩层（绝不放大杠杆，仅在 >1.5x 10日波动中位数时平滑降仓至 0.55x）
             desired_layers *= self._get_volatility_storm_scale(pair, current_time)
