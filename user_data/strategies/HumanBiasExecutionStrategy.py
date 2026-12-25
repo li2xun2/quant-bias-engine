@@ -348,6 +348,11 @@ class HumanBiasExecutionStrategy(IStrategy):
             manual_sl = float(manual_sl) if manual_sl is not None and float(manual_sl) > 0 else None
         except Exception:
             manual_sl = None
+        manual_tp = cfg.get("manual_tp")
+        try:
+            manual_tp = float(manual_tp) if manual_tp is not None and float(manual_tp) > 0 else None
+        except Exception:
+            manual_tp = None
         return {
             "bias": str(cfg.get("bias", "NEUTRAL")).upper(),
             "mode": mode,
@@ -355,6 +360,8 @@ class HumanBiasExecutionStrategy(IStrategy):
             "add_layers": max(0.5, min(float(cfg.get("add_layers", 0.5)), 5.0)),
             "max_layers": max(1.0, min(float(cfg.get("max_layers", 3.5)), 10.0)),
             "manual_sl": manual_sl,
+            "manual_tp": manual_tp,
+            "tp_auto_neutral": bool(cfg.get("tp_auto_neutral", True)),
         }
 
     def _is_backtest(self) -> bool:
@@ -413,7 +420,7 @@ class HumanBiasExecutionStrategy(IStrategy):
                     reason = str(last_tr.exit_reason or "").lower()
                     same_dir = bool(last_tr.is_short) == (str(side).lower() == "short")
                     if (
-                        reason in ("manual_gate_app_sync", "force_exit")
+                        reason in ("manual_gate_app_sync", "force_exit", "manual_tp_target")
                         and same_dir
                         and last_tr.close_date_utc is not None
                     ):
@@ -1190,6 +1197,29 @@ class HumanBiasExecutionStrategy(IStrategy):
                     self._btc_sl_short_ts = current_time
                 else:
                     self._btc_sl_long_ts = current_time
+
+        # V48: 触及人工指定目标价自动止盈后，自动将该币种切换为 NEUTRAL 观望，杜绝在顶部原地接盘重开
+        if (not self._is_backtest()) and str(exit_reason or "") == "manual_tp_target":
+            try:
+                cfg = self._get_pair_config(pair)
+                if cfg.get("tp_auto_neutral", True) and BIAS_FILE.exists():
+                    raw = json.loads(BIAS_FILE.read_text(encoding="utf-8"))
+                    if isinstance(raw.get(pair), dict):
+                        raw[pair]["bias"] = "NEUTRAL"
+                        raw[pair]["note"] = f"已触及目标价 {cfg.get('manual_tp')} 自动止盈，转观望"
+                        tmp = BIAS_FILE.with_suffix(".tmp")
+                        tmp.write_text(json.dumps(raw, ensure_ascii=False, indent=2), encoding="utf-8")
+                        tmp.replace(BIAS_FILE)
+                        self._bias_cache = raw
+                        self._bias_mtime = BIAS_FILE.stat().st_mtime
+                        self._append_sync_event(
+                            "info",
+                            f"目标价自动止盈 · {pair.split('/')[0]}",
+                            f"Trade #{trade.id} {pair} 到达目标价 @ {rate:.4g} 已止盈落袋，自动切为 NEUTRAL 观望",
+                        )
+                        logger.warning(f"[V48-TP] {pair} hit manual_tp @ {rate}, auto-switched bias to NEUTRAL")
+            except Exception as e:
+                logger.warning(f"[V48-TP] auto-neutral update failed for {pair}: {e}")
         return True
 
     def _get_recent_btc_sl_ts(self, is_short: bool) -> Optional[datetime]:
@@ -1237,7 +1267,7 @@ class HumanBiasExecutionStrategy(IStrategy):
         紧急联动止损（btc_leader_sl_sync）与人工方向退出（manual_bias_exit）绝不能用普通限价单挂在盘口踏空！
         给予 0.5% 激进保护价（空单买平上浮 0.5% / 多单卖平下浮 0.5%），确保交易所按最优对手价瞬间 100% 吃单成交。
         """
-        if exit_tag in ("btc_leader_sl_sync", "manual_bias_exit"):
+        if exit_tag in ("btc_leader_sl_sync", "manual_bias_exit", "manual_tp_target"):
             return proposed_rate * 1.005 if trade.is_short else proposed_rate * 0.995
         return proposed_rate
 
@@ -1250,6 +1280,15 @@ class HumanBiasExecutionStrategy(IStrategy):
         current_profit: float,
         **kwargs,
     ) -> Optional[str]:
+        # === V48 人机协同目标价自动止盈（manual_tp，仅实盘生效，回测零影响） ===
+        if not self._is_backtest():
+            manual_tp = self._get_pair_config(pair).get("manual_tp")
+            if manual_tp is not None and manual_tp > 0:
+                if (not trade.is_short) and current_rate >= float(manual_tp):
+                    return "manual_tp_target"
+                if trade.is_short and current_rate <= float(manual_tp):
+                    return "manual_tp_target"
+
         if not self.dp:
             return None
         df, _ = self.dp.get_analyzed_dataframe(pair, self.timeframe)

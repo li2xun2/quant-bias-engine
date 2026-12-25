@@ -67,6 +67,7 @@ export const EXIT_REASON_CN: Record<string, string> = {
   btc_leader_sl_sync: 'BTC 龙头联动止损',
   force_exit: '手动市价平仓',
   manual_bias_exit: '切换方向平仓',
+  manual_tp_target: '目标价自动止盈',
   manual_gate_app_sync: 'Gate 手动平仓同步',
   trend_4h_flip_exit: '4H 趋势翻转离场',
   mr_tp_mid: '短线回归 EMA20 止盈',
