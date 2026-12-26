@@ -49,7 +49,7 @@ class HumanBiasExecutionStrategy(IStrategy):
     use_custom_stoploss = True
 
     position_adjustment_enable = True
-    max_entry_position_adjustment = 2
+    max_entry_position_adjustment = 4
 
     minimal_roi = {"0": 100}
 
@@ -369,6 +369,10 @@ class HumanBiasExecutionStrategy(IStrategy):
             "tp_auto_neutral": bool(cfg.get("tp_auto_neutral", True)),
             "fixed_layers": bool(cfg.get("fixed_layers", False)),
             "fixed_notional_usdt": fixed_notional,
+            "pyramid_enable": bool(cfg.get("pyramid_enable", False)),
+            "pyramid_trigger_pct": max(0.015, float(cfg.get("pyramid_trigger_pct", 0.030))),
+            "pyramid_add_notional": max(50.0, float(cfg.get("pyramid_add_notional", 300.0))),
+            "pyramid_max_notional": max(100.0, float(cfg.get("pyramid_max_notional", 900.0))),
         }
 
     def _is_backtest(self) -> bool:
@@ -1417,18 +1421,9 @@ class HumanBiasExecutionStrategy(IStrategy):
 
         lev = float(trade.leverage or 10.0)
         equity = self._get_account_equity()
-        pair_layers = (float(trade.stake_amount) * lev) / equity
+        cur_notional = float(trade.stake_amount) * lev
+        pair_layers = cur_notional / equity
         portfolio_layers = self._get_portfolio_used_layers()
-
-        if pair_layers + cfg["add_layers"] > cfg["max_layers"] + 1e-6:
-            return None
-        if portfolio_layers + cfg["add_layers"] > self._get_global_max_layers() + 1e-6:
-            return None
-
-        filled_entries = trade.select_filled_orders(trade.entry_side)
-        adds_done = max(0, len(filled_entries) - 1)
-        if adds_done >= 2:
-            return None
 
         if not self.dp:
             return None
@@ -1436,8 +1431,67 @@ class HumanBiasExecutionStrategy(IStrategy):
         if len(df) == 0:
             return None
         last = df.iloc[-1]
-
         price_move = current_profit / lev
+        filled_entries = trade.select_filled_orders(trade.entry_side)
+        adds_done = max(0, len(filled_entries) - 1)
+
+        # === V49 顺势浮盈滚仓（Winner Pyramiding，仅实盘显式启用 pyramid_enable 时生效，回测零影响） ===
+        # 核心铁律：必须老仓已顺势走出 >= +3.0% 浮盈（老仓已自动保本托底）+ 距上次成交 >= 2 小时
+        # + 15m 确认破位加速或反抽均线受阻，才自动顺势滚仓；加完后合并均价仍保持 ~+2% 浮盈，瞬间保本绝不伤本金。
+        if (
+            (not self._is_backtest())
+            and cfg.get("pyramid_enable", False)
+            and cfg.get("mode") == "SWING"
+            and price_move >= float(cfg.get("pyramid_trigger_pct", 0.030))
+        ):
+            max_notional = float(cfg.get("pyramid_max_notional", 900.0))
+            add_notional = float(cfg.get("pyramid_add_notional", 300.0))
+            room_notional = max_notional - cur_notional
+            if room_notional >= 30.0:
+                # 冷却：距最后一笔成交 >= 2 小时，防止单根 K 线连击
+                last_fill_ts = None
+                for o in filled_entries:
+                    dt_o = o.order_filled_utc or o.order_date_utc
+                    if dt_o is not None:
+                        dt_u = dt_o if dt_o.tzinfo else dt_o.replace(tzinfo=timezone.utc)
+                        if last_fill_ts is None or dt_u > last_fill_ts:
+                            last_fill_ts = dt_u
+                now_u = current_time if current_time.tzinfo else current_time.replace(tzinfo=timezone.utc)
+                cooldown_ok = (last_fill_ts is None) or ((now_u - last_fill_ts) >= timedelta(hours=2))
+
+                if cooldown_ok:
+                    if trade.is_short:
+                        sig_ok = (last["close"] < last["open"]) and (
+                            bool(last.get("bear_breakout", False)) or int(last.get("short_confluence", 0)) >= 2
+                        )
+                    else:
+                        sig_ok = (last["close"] > last["open"]) and (
+                            bool(last.get("bull_breakout", False)) or int(last.get("long_confluence", 0)) >= 2
+                        )
+
+                    if sig_ok:
+                        target_add_notional = min(add_notional, room_notional)
+                        add_layers_req = target_add_notional / max(equity, 1.0)
+                        if portfolio_layers + add_layers_req <= self._get_global_max_layers() + 0.05:
+                            add_stake = target_add_notional / lev
+                            if (not min_stake or add_stake >= min_stake) and add_stake <= max_stake:
+                                msg = (
+                                    f"Trade #{trade.id} {trade.pair} 浮盈 {price_move*100:+.2f}% 触发顺势滚仓 "
+                                    f"+{target_add_notional:.0f}U 名义（合并至 {cur_notional+target_add_notional:.0f}U），全仓自动保本"
+                                )
+                                logger.warning(f"[V49-Pyramid] {msg}")
+                                self._append_sync_event("info", f"顺势浮盈滚仓 · {trade.pair.split('/')[0]}", msg)
+                                return add_stake
+            return None
+
+        if pair_layers + cfg["add_layers"] > cfg["max_layers"] + 1e-6:
+            return None
+        if portfolio_layers + cfg["add_layers"] > self._get_global_max_layers() + 1e-6:
+            return None
+
+        if adds_done >= 2:
+            return None
+
         is_scout = bool(trade.enter_tag and trade.enter_tag.startswith("scout_"))
 
         if trade.is_short:
